@@ -29,22 +29,28 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,10 +78,20 @@ fun GalleryScreen(
     viewModel: GalleryViewModel,
     onAddNew: () -> Unit,
     onOpenProject: (Long) -> Unit,
-    updateBanner: @Composable (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var pendingDelete by remember { mutableStateOf<ProjectEntity?>(null) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onHostResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Column(
         modifier = Modifier
@@ -173,9 +189,76 @@ fun GalleryScreen(
                 .background(PolaUtiColors.BorderWarm),
         )
 
-        if (updateBanner != null) {
-            Box(modifier = Modifier.padding(horizontal = 24.dp, vertical = 10.dp)) {
-                updateBanner()
+        val banner = state.updateBanner
+        if (banner != null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 10.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = PolaUtiColors.BotanicalGreenSoft,
+                border = BorderStroke(1.5.dp, PolaUtiColors.BotanicalGreenBorder),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Ada versi baru Pola Uti (${banner.update.versionTag})",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PolaUtiColors.BotanicalGreenDark,
+                            )
+                            val hint = banner.statusHint
+                            if (banner.isDownloading) {
+                                Text(
+                                    text = "Mengunduh pembaruan... ${banner.progressPercent}%",
+                                    fontSize = 13.sp,
+                                    color = PolaUtiColors.InkSecondary,
+                                )
+                            } else if (hint != null) {
+                                Text(
+                                    text = hint,
+                                    fontSize = 13.sp,
+                                    color = PolaUtiColors.InkSecondary,
+                                )
+                            }
+                        }
+                        if (!banner.isDownloading) {
+                            Spacer(Modifier.width(12.dp))
+                            Button(
+                                onClick = viewModel::startUpdateDownload,
+                                modifier = Modifier.height(46.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PolaUtiColors.BotanicalGreen,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Perbarui", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (banner.isDownloading) {
+                        LinearProgressIndicator(
+                            progress = { (banner.progressPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = PolaUtiColors.BotanicalGreen,
+                            trackColor = Color.White,
+                        )
+                    }
+                }
             }
         }
 

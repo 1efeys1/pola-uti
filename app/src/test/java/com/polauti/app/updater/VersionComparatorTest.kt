@@ -1,0 +1,20 @@
+package com.polauti.app.updater
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VersionComparatorTest {
+
+    @Test
+    fun comparesSemanticVersionsSafely() {
+        assertTrue(VersionComparator.isRemoteNewer("1.0.0", "v1.1.0"))
+        assertTrue(VersionComparator.isRemoteNewer("1.0.0", "1.0.1"))
+        assertTrue(VersionComparator.isRemoteNewer("1.2.3", "v2.0.0"))
+        assertFalse(VersionComparator.isRemoteNewer("1.0.0", "v1.0.0"))
+        assertFalse(VersionComparator.isRemoteNewer("1.2.0", "v1.1.9"))
+        assertFalse(VersionComparator.isRemoteNewer("1.0.0", "invalid"))
+        assertFalse(VersionComparator.isRemoteNewer("1.0.0", ""))
+        assertTrue(VersionComparator.isRemoteNewer("1.0.0", "v1.0.1-beta1"))
+    }
+}
