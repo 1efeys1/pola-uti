@@ -1,0 +1,26 @@
+# Local agent and project instructions (NEVER commit)
+AGENTS.md
+GEMINI.md
+CLAUDE.md
+
+# Keystore and signing secrets
+*.jks
+*.keystore
+keystore.properties
+
+# Android & Gradle local/build artifacts
+local.properties
+.gradle/
+build/
+app/build/
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+.DS_Store
+Thumbs.db
