@@ -49,7 +49,6 @@ import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -77,9 +76,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -196,12 +197,14 @@ fun ProjectScreen(
     }
 
     val originalImg = remember(state.originalBitmap) { state.originalBitmap?.asImageBitmap() }
-    val lineImg = remember(state.compositedLineBitmap, state.lineRevision) {
-        state.compositedLineBitmap?.asImageBitmap()
+    val patternMatrix = remember { android.graphics.Matrix() }
+    val baseBitmapPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
     }
-    val transparentInkImg = remember(state.transparentInkBitmap, state.lineRevision) {
-        state.transparentInkBitmap?.asImageBitmap()
-    }
+    val drawStrokePaint = remember { PatternLayerRasterizer.createInkStrokePaint() }
+    val drawFillPaint = remember { PatternLayerRasterizer.createInkFillPaint() }
+    val clearStrokePaint = remember { PatternLayerRasterizer.createClearStrokePaint() }
+    val clearFillPaint = remember { PatternLayerRasterizer.createClearFillPaint() }
 
     val safeInsets = WindowInsets.safeDrawing.asPaddingValues()
     val topSafeInset = safeInsets.calculateTopPadding()
@@ -240,20 +243,19 @@ fun ProjectScreen(
                             st.viewMode != PatternViewMode.PHOTO
                         val isDrawInk = st.canvasTool == CanvasTool.DRAW
                         val pInit = st.project ?: return@awaitEachGesture
-                        val lineBmp = st.compositedLineBitmap
 
-                        if (manualTool && lineBmp != null) {
+                        if (manualTool && st.baseWidth > 0 && st.baseHeight > 0) {
                             val activeDiameterDp = if (isDrawInk) {
-                                st.penSize.screenDiameterDp
+                                st.penDiameterDp
                             } else {
-                                st.brushSize.screenDiameterDp
+                                st.eraserDiameterDp
                             }
                             val screenRadiusPx = with(density) { (activeDiameterDp / 2f).dp.toPx() }
                             val patternW = (pInit.widthCm * st.pxPerCm).coerceAtLeast(1f)
                             val bmpRadius = PatternTransformMath.screenBrushRadiusToBitmapPx(
                                 screenRadiusPx = screenRadiusPx,
                                 patternWidthPx = patternW,
-                                bitmapWidth = lineBmp.width,
+                                bitmapWidth = st.baseWidth,
                             )
                             val pt = PatternTransformMath.screenToBitmapPixel(
                                 screenX = firstDown.position.x,
@@ -267,8 +269,8 @@ fun ProjectScreen(
                                 pxPerCm = st.pxPerCm,
                                 rotationDeg = pInit.rotationDeg,
                                 isMirrored = pInit.isMirrored,
-                                bitmapWidth = lineBmp.width,
-                                bitmapHeight = lineBmp.height,
+                                bitmapWidth = st.baseWidth,
+                                bitmapHeight = st.baseHeight,
                             )
                             viewModel.beginManualStroke(pt, bmpRadius, isDrawInk = isDrawInk)
                             brushIndicatorPos = firstDown.position
@@ -304,19 +306,18 @@ fun ProjectScreen(
                                 event.changes.forEach { it.consume() }
                             } else if (manualTool && !multiTouchActive) {
                                 val change = pressed.first()
-                                val bmp = cur.compositedLineBitmap
-                                if (bmp != null) {
+                                if (cur.baseWidth > 0 && cur.baseHeight > 0) {
                                     val activeDiameterDp = if (isDrawInk) {
-                                        cur.penSize.screenDiameterDp
+                                        cur.penDiameterDp
                                     } else {
-                                        cur.brushSize.screenDiameterDp
+                                        cur.eraserDiameterDp
                                     }
                                     val screenRadiusPx = with(density) { (activeDiameterDp / 2f).dp.toPx() }
                                     val patternW = (curProject.widthCm * cur.pxPerCm).coerceAtLeast(1f)
                                     val bmpRadius = PatternTransformMath.screenBrushRadiusToBitmapPx(
                                         screenRadiusPx = screenRadiusPx,
                                         patternWidthPx = patternW,
-                                        bitmapWidth = bmp.width,
+                                        bitmapWidth = cur.baseWidth,
                                     )
                                     val pt = PatternTransformMath.screenToBitmapPixel(
                                         screenX = change.position.x,
@@ -330,8 +331,8 @@ fun ProjectScreen(
                                         pxPerCm = cur.pxPerCm,
                                         rotationDeg = curProject.rotationDeg,
                                         isMirrored = curProject.isMirrored,
-                                        bitmapWidth = bmp.width,
-                                        bitmapHeight = bmp.height,
+                                        bitmapWidth = cur.baseWidth,
+                                        bitmapHeight = cur.baseHeight,
                                     )
                                     viewModel.continueManualStroke(pt, bmpRadius, isDrawInk = isDrawInk)
                                     brushIndicatorPos = change.position
@@ -349,6 +350,9 @@ fun ProjectScreen(
                 },
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val revisionRead = state.lineRevision
+                if (revisionRead < 0) return@Canvas
+
                 val wPx = (project.widthCm * state.pxPerCm).coerceAtLeast(1f)
                 val hPx = (wPx / project.aspectRatio.coerceAtLeast(0.05f)).coerceAtLeast(1f)
                 val cx = size.width / 2f + project.panX
@@ -356,50 +360,61 @@ fun ProjectScreen(
                 val dstOffset = IntOffset((-wPx / 2f).roundToInt(), (-hPx / 2f).roundToInt())
                 val dstSize = IntSize(wPx.roundToInt(), hPx.roundToInt())
 
-                translate(left = cx, top = cy) {
-                    rotate(degrees = project.rotationDeg, pivot = Offset.Zero) {
-                        scale(
-                            scaleX = if (project.isMirrored) -1f else 1f,
-                            scaleY = 1f,
-                            pivot = Offset.Zero,
-                        ) {
-                            when (state.viewMode) {
-                                PatternViewMode.LINE -> {
-                                    if (lineImg != null) {
-                                        drawImage(
-                                            image = lineImg,
-                                            dstOffset = dstOffset,
-                                            dstSize = dstSize,
-                                        )
-                                    }
-                                }
-                                PatternViewMode.PHOTO -> {
-                                    if (originalImg != null) {
-                                        drawImage(
-                                            image = originalImg,
-                                            dstOffset = dstOffset,
-                                            dstSize = dstSize,
-                                        )
-                                    }
-                                }
-                                PatternViewMode.BLEND -> {
-                                    if (originalImg != null) {
-                                        drawImage(
-                                            image = originalImg,
-                                            dstOffset = dstOffset,
-                                            dstSize = dstSize,
-                                            alpha = project.blendOpacity,
-                                        )
-                                    }
-                                    if (transparentInkImg != null) {
-                                        drawImage(
-                                            image = transparentInkImg,
-                                            dstOffset = dstOffset,
-                                            dstSize = dstSize,
-                                        )
-                                    }
-                                }
+                if ((state.viewMode == PatternViewMode.PHOTO || state.viewMode == PatternViewMode.BLEND) && originalImg != null) {
+                    translate(left = cx, top = cy) {
+                        rotate(degrees = project.rotationDeg, pivot = Offset.Zero) {
+                            scale(
+                                scaleX = if (project.isMirrored) -1f else 1f,
+                                scaleY = 1f,
+                                pivot = Offset.Zero,
+                            ) {
+                                drawImage(
+                                    image = originalImg,
+                                    dstOffset = dstOffset,
+                                    dstSize = dstSize,
+                                    alpha = if (state.viewMode == PatternViewMode.BLEND) project.blendOpacity else 1f,
+                                )
                             }
+                        }
+                    }
+                }
+
+                if (state.viewMode != PatternViewMode.PHOTO && state.baseWidth > 0 && state.baseHeight > 0) {
+                    patternMatrix.reset()
+                    patternMatrix.postTranslate(-state.baseWidth / 2f, -state.baseHeight / 2f)
+                    val sx = wPx / state.baseWidth.toFloat()
+                    val sy = hPx / state.baseHeight.toFloat()
+                    patternMatrix.postScale(if (project.isMirrored) -sx else sx, sy)
+                    patternMatrix.postRotate(project.rotationDeg)
+                    patternMatrix.postTranslate(cx, cy)
+
+                    drawIntoCanvas { canvas ->
+                        val nc = canvas.nativeCanvas
+                        for (layer in state.layers) {
+                            if (!layer.isVisible) continue
+                            val activeForLayer = state.activeStroke?.takeIf { it.layerId == layer.id }?.stroke
+                            val needsOffscreen = layer.hasEraseStrokes || (activeForLayer != null && !activeForLayer.isDrawInk)
+                            // Isolate CLEAR strokes to their own layer buffer so lower layers stay intact.
+                            val saveCount = if (needsOffscreen) {
+                                nc.saveLayer(0f, 0f, size.width, size.height, null)
+                            } else {
+                                nc.save()
+                            }
+                            nc.concat(patternMatrix)
+                            val baseBmp = state.transparentBaseInkBitmap
+                            if (layer.isBase && baseBmp != null) {
+                                nc.drawBitmap(baseBmp, 0f, 0f, baseBitmapPaint)
+                            }
+                            PatternLayerRasterizer.drawStrokeListOnCanvas(
+                                canvas = nc,
+                                strokes = layer.strokes,
+                                activeStroke = activeForLayer,
+                                drawStrokePaint = drawStrokePaint,
+                                drawFillPaint = drawFillPaint,
+                                clearStrokePaint = clearStrokePaint,
+                                clearFillPaint = clearFillPaint,
+                            )
+                            nc.restoreToCount(saveCount)
                         }
                     }
                 }
@@ -410,9 +425,9 @@ fun ProjectScreen(
                 ) {
                     val isDraw = state.canvasTool == CanvasTool.DRAW
                     val diameterDp = if (isDraw) {
-                        state.penSize.screenDiameterDp.coerceAtLeast(8f)
+                        state.penDiameterDp.coerceAtLeast(8f)
                     } else {
-                        state.brushSize.screenDiameterDp
+                        state.eraserDiameterDp
                     }
                     val radiusPx = (diameterDp / 2f).dp.toPx()
                     drawCircle(
@@ -444,7 +459,7 @@ fun ProjectScreen(
                 onClick = viewModel::recenter,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = topBarTotalOffset + 36.dp, end = if (state.isRefineOpen) 298.dp else 14.dp)
+                    .padding(top = topBarTotalOffset + 36.dp, end = if (state.isRefineOpen) 320.dp else 14.dp)
                     .height(44.dp),
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(2.dp, PolaUtiColors.BorderStrong),
@@ -527,15 +542,24 @@ fun ProjectScreen(
                 RefineSidebar(
                     canvasTool = state.canvasTool,
                     thickness = project.thickness,
-                    penSize = state.penSize,
-                    brushSize = state.brushSize,
+                    penDiameterDp = state.penDiameterDp,
+                    eraserDiameterDp = state.eraserDiameterDp,
+                    layers = state.layers,
+                    activeLayerId = state.activeLayerId,
                     canUndo = state.canUndo,
                     onSelectTool = viewModel::setCanvasTool,
                     onThicknessChange = viewModel::updateThickness,
-                    onSelectPenSize = viewModel::setPenSize,
-                    onSelectBrush = viewModel::setBrushSize,
+                    onPenDiameterChange = viewModel::setPenDiameterDp,
+                    onEraserDiameterChange = viewModel::setEraserDiameterDp,
+                    onAddLayer = viewModel::addLayer,
+                    onSelectLayer = viewModel::selectLayer,
+                    onToggleLayerVisibility = viewModel::toggleLayerVisibility,
+                    onMoveLayerUp = viewModel::moveLayerUp,
+                    onMoveLayerDown = viewModel::moveLayerDown,
+                    onRenameLayer = viewModel::openRenameLayerDialog,
+                    onDeleteLayer = viewModel::deleteLayer,
                     onUndo = viewModel::undoErase,
-                    onReset = viewModel::resetRefine,
+                    onReset = viewModel::requestResetRefine,
                     onClose = { viewModel.toggleRefineSidebar(false) },
                     onFinish = viewModel::finishRefine,
                     modifier = Modifier
@@ -659,6 +683,43 @@ fun ProjectScreen(
             initialTitle = project.title,
             onDismiss = viewModel::closeRenameDialog,
             onSave = viewModel::rename,
+        )
+    }
+
+    val layerToRename = state.renameLayerTarget
+    if (layerToRename != null) {
+        RenameTextDialog(
+            dialogTitle = "Ubah Nama Layer",
+            label = "Nama Layer",
+            initialText = layerToRename.name,
+            onDismiss = viewModel::closeRenameLayerDialog,
+            onSave = { newName -> viewModel.renameLayer(layerToRename.id, newName) },
+        )
+    }
+
+    if (state.showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissResetConfirm,
+            title = { Text("Reset semua layer & coretan?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("Semua layer tambahan dan coretan manual akan dihapus, dan ketebalan pola dasar dikembalikan ke normal.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmResetRefine,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PolaUtiColors.DangerInk,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text("Ya, Reset", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissResetConfirm) {
+                    Text("Batal", fontWeight = FontWeight.Bold)
+                }
+            },
         )
     }
 }
@@ -979,7 +1040,7 @@ private fun ProjectBottomBar(
                         contentColor = if (showRotateBar) PolaUtiColors.BotanicalGreenDark else PolaUtiColors.InkPrimary,
                     ),
                 ) {
-                    Icon(Icons.Rounded.RotateRight, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.RotateRight, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Putar", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
@@ -1008,15 +1069,32 @@ private fun RenamePatternDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    var draft by remember(initialTitle) { mutableStateOf(initialTitle) }
+    RenameTextDialog(
+        dialogTitle = "Ubah Nama Pola",
+        label = "Nama Pola",
+        initialText = initialTitle,
+        onDismiss = onDismiss,
+        onSave = onSave,
+    )
+}
+
+@Composable
+private fun RenameTextDialog(
+    dialogTitle: String,
+    label: String,
+    initialText: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var draft by remember(initialText) { mutableStateOf(initialText) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Ubah Nama Pola", fontWeight = FontWeight.Bold) },
+        title = { Text(dialogTitle, fontWeight = FontWeight.Bold) },
         text = {
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
-                label = { Text("Nama Pola") },
+                label = { Text(label) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )

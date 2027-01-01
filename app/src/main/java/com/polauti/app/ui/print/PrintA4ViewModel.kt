@@ -46,11 +46,13 @@ class PrintA4ViewModel(
     private val app = application as PolaUtiApp
     private val dao = app.database.projectDao()
     private val fileStore = app.fileStore
+    private val layersStore = app.layersStore
     private val draftStore = app.a4DraftStore
 
     private val _uiState = MutableStateFlow(PrintA4UiState())
     val uiState: StateFlow<PrintA4UiState> = _uiState.asStateFlow()
 
+    private var lineWidthScales: Map<Long, Float> = emptyMap()
     private var nextUid = 1L
 
     init {
@@ -62,9 +64,10 @@ class PrintA4ViewModel(
             val allProjects = withContext(Dispatchers.IO) { dao.observeAll().first() }
             val projectsById = allProjects.associateBy { it.id }
 
-            val (lineMap, originalMap) = withContext(Dispatchers.IO) {
+            val (lineMap, originalMap, scaleMap) = withContext(Dispatchers.IO) {
                 val lines = HashMap<Long, Bitmap>(allProjects.size)
                 val originals = HashMap<Long, Bitmap>(allProjects.size)
+                val scales = HashMap<Long, Float>(allProjects.size)
                 for (p in allProjects) {
                     val lineBmp = fileStore.loadLinePreview(p.id)
                     val origBmp = fileStore.loadOriginalCrop(p.id)
@@ -72,11 +75,23 @@ class PrintA4ViewModel(
                         lines[p.id] = lineBmp ?: origBmp!!
                         originals[p.id] = origBmp ?: lineBmp!!
                     }
+                    scales[p.id] = layersStore.loadLineWidthScale(p.id)
                 }
-                lines to originals
+                Triple(lines, originals, scales)
             }
+            lineWidthScales = scaleMap
 
-            val savedDraft = withContext(Dispatchers.IO) { draftStore.loadDraft(projectsById) }
+            val savedDraft = withContext(Dispatchers.IO) { draftStore.loadDraft(projectsById) }.map { item ->
+                item.copy(
+                    aspectRatio = bitmapAspectFor(
+                        projectId = item.projectId,
+                        mode = item.contentMode,
+                        lineMap = lineMap,
+                        originalMap = originalMap,
+                        fallback = item.aspectRatio,
+                    ),
+                )
+            }
             nextUid = (savedDraft.maxOfOrNull { it.uid } ?: 0L) + 1L
 
             var mergedItems = savedDraft
@@ -90,7 +105,7 @@ class PrintA4ViewModel(
                 } else {
                     val project = projectsById[initialProjectId]
                     if (project != null) {
-                        val added = buildNewSheetItem(project, savedDraft.size)
+                        val added = buildNewSheetItem(project, savedDraft.size, lineMap, originalMap)
                         mergedItems = savedDraft + added
                         initialSelectedUid = added.uid
                         draftStore.saveDraft(mergedItems)
@@ -115,18 +130,49 @@ class PrintA4ViewModel(
         }
     }
 
-    private fun buildNewSheetItem(project: ProjectEntity, existingCount: Int): PrintSheetItem {
+    private fun bitmapAspectFor(
+        projectId: Long,
+        mode: PrintContentMode,
+        lineMap: Map<Long, Bitmap> = _uiState.value.lineBitmaps,
+        originalMap: Map<Long, Bitmap> = _uiState.value.originalBitmaps,
+        fallback: Float,
+    ): Float {
+        val bmp = if (mode == PrintContentMode.ORIGINAL) {
+            originalMap[projectId] ?: lineMap[projectId]
+        } else {
+            lineMap[projectId] ?: originalMap[projectId]
+        }
+        return if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+            bmp.width.toFloat() / bmp.height.toFloat()
+        } else {
+            fallback.coerceAtLeast(0.1f)
+        }
+    }
+
+    private fun buildNewSheetItem(
+        project: ProjectEntity,
+        existingCount: Int,
+        lineMap: Map<Long, Bitmap> = _uiState.value.lineBitmaps,
+        originalMap: Map<Long, Bitmap> = _uiState.value.originalBitmaps,
+    ): PrintSheetItem {
         val offset = ((existingCount % 4) * 1.4f)
         val maxDefaultWidth = if (existingCount == 0) A4Spec.MAX_ITEM_WIDTH_CM else 10.0f
-        val width = project.widthCm.coerceIn(A4Spec.MIN_ITEM_WIDTH_CM, maxDefaultWidth)
-        val safeAspect = project.aspectRatio.coerceAtLeast(0.1f)
+        val scale = (lineWidthScales[project.id] ?: 1.0f).coerceAtLeast(0.1f)
+        val width = (project.widthCm * scale).coerceIn(A4Spec.MIN_ITEM_WIDTH_CM, maxDefaultWidth)
+        val aspect = bitmapAspectFor(
+            projectId = project.id,
+            mode = PrintContentMode.LINE,
+            lineMap = lineMap,
+            originalMap = originalMap,
+            fallback = project.aspectRatio,
+        )
         val maxX = (A4Spec.MAX_X_CM - width).coerceAtLeast(A4Spec.SAFE_MARGIN_CM)
-        val maxY = (A4Spec.MAX_Y_CM - width / safeAspect).coerceAtLeast(A4Spec.SAFE_MARGIN_CM)
+        val maxY = (A4Spec.MAX_Y_CM - width / aspect).coerceAtLeast(A4Spec.SAFE_MARGIN_CM)
         return PrintSheetItem(
             uid = nextUid++,
             projectId = project.id,
             title = project.title,
-            aspectRatio = project.aspectRatio,
+            aspectRatio = aspect,
             xCm = (A4Spec.SAFE_MARGIN_CM + offset).coerceAtMost(maxX),
             yCm = (A4Spec.SAFE_MARGIN_CM + offset * 1.5f).coerceAtMost(maxY),
             widthCm = width,
@@ -176,7 +222,23 @@ class PrintA4ViewModel(
     }
 
     fun setSelectedContentMode(mode: PrintContentMode) {
-        updateSelectedItem { it.copy(contentMode = mode) }
+        updateSelectedItem { item ->
+            if (item.contentMode == mode) return@updateSelectedItem item
+            val scale = (lineWidthScales[item.projectId] ?: 1.0f).coerceAtLeast(0.1f)
+            val nextAspect = bitmapAspectFor(item.projectId, mode, fallback = item.aspectRatio)
+            val nextWidth = when {
+                item.contentMode == PrintContentMode.ORIGINAL && mode == PrintContentMode.LINE ->
+                    item.widthCm * scale
+                item.contentMode == PrintContentMode.LINE && mode == PrintContentMode.ORIGINAL ->
+                    item.widthCm / scale
+                else -> item.widthCm
+            }.coerceIn(A4Spec.MIN_ITEM_WIDTH_CM, A4Spec.MAX_ITEM_WIDTH_CM)
+            item.copy(
+                contentMode = mode,
+                aspectRatio = nextAspect,
+                widthCm = nextWidth,
+            )
+        }
     }
 
     fun stepSelectedWidthCm(delta: Float) {

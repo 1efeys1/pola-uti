@@ -2,16 +2,13 @@ package com.polauti.app.ui.project
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.polauti.app.PolaUtiApp
 import com.polauti.app.data.ProjectEntity
+import com.polauti.app.data.StoredProjectLayers
 import com.polauti.app.engine.BitmapCodec
 import com.polauti.app.engine.InkMap
 import kotlinx.coroutines.Dispatchers
@@ -22,42 +19,69 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlin.math.hypot
+import kotlin.math.round
 
 enum class PatternViewMode { LINE, BLEND, PHOTO }
 enum class CanvasTool { DRAW, ERASE, MOVE }
 
-enum class PenBrushSize(val label: String, val screenDiameterDp: Float) {
-    THIN("Tipis", 3.5f),
-    MEDIUM("Sedang", 6.5f),
-    THICK("Tebal", 11f),
+enum class PenBrushPreset(val label: String, val diameterDp: Float) {
+    FINE("Halus", 2.2f),
+    THIN("Tipis", 4.0f),
+    MEDIUM("Sedang", 7.0f),
+    THICK("Tebal", 14.0f),
 }
 
-enum class EraserBrushSize(val label: String, val screenDiameterDp: Float) {
-    SMALL("Kecil", 22f),
-    MEDIUM("Sedang", 38f),
-    LARGE("Besar", 58f),
+enum class EraserBrushPreset(val label: String, val diameterDp: Float) {
+    SMALL("Kecil", 18f),
+    MEDIUM("Sedang", 34f),
+    LARGE("Besar", 56f),
 }
+
+data class ActiveManualStroke(
+    val layerId: String,
+    val stroke: ManualStroke,
+)
 
 data class ProjectUiState(
     val isLoading: Boolean = true,
     val notFound: Boolean = false,
     val project: ProjectEntity? = null,
     val originalBitmap: Bitmap? = null,
-    val compositedLineBitmap: Bitmap? = null,
-    val transparentInkBitmap: Bitmap? = null,
+    val transparentBaseInkBitmap: Bitmap? = null,
+    val baseWidth: Int = 512,
+    val baseHeight: Int = 512,
+    val layers: List<DrawingLayer> = DrawingLayer.defaultLayers(),
+    val activeLayerId: String = "layer_1",
+    val activeStroke: ActiveManualStroke? = null,
     val lineRevision: Int = 0,
     val pxPerCm: Float = 60f,
     val viewMode: PatternViewMode = PatternViewMode.LINE,
     val isRefineOpen: Boolean = false,
     val canvasTool: CanvasTool = CanvasTool.MOVE,
-    val penSize: PenBrushSize = PenBrushSize.MEDIUM,
-    val brushSize: EraserBrushSize = EraserBrushSize.MEDIUM,
+    val penDiameterDp: Float = DEFAULT_PEN_DP,
+    val eraserDiameterDp: Float = DEFAULT_ERASER_DP,
     val showRotateBar: Boolean = false,
     val isLocked: Boolean = false,
     val showRenameDialog: Boolean = false,
+    val renameLayerTarget: DrawingLayer? = null,
+    val showResetConfirmDialog: Boolean = false,
     val canUndo: Boolean = false,
-)
+) {
+    val activeLayer: DrawingLayer?
+        get() = layers.firstOrNull { it.id == activeLayerId } ?: layers.lastOrNull()
+
+    companion object {
+        const val MIN_PEN_DP = 1.5f
+        const val MAX_PEN_DP = 24.0f
+        const val DEFAULT_PEN_DP = 5.5f
+        const val MIN_ERASER_DP = 10.0f
+        const val MAX_ERASER_DP = 72.0f
+        const val DEFAULT_ERASER_DP = 34.0f
+    }
+}
 
 class ProjectViewModel(
     application: Application,
@@ -67,6 +91,7 @@ class ProjectViewModel(
     private val app = application as PolaUtiApp
     private val dao = app.database.projectDao()
     private val fileStore = app.fileStore
+    private val layersStore = app.layersStore
     private val rulerStore = app.rulerStore
     private val converter = app.patternConverter
 
@@ -75,33 +100,20 @@ class ProjectViewModel(
 
     private var cachedInkMap: InkMap? = null
     private var rawRenderedLines: Bitmap? = null
-    private var eraserMask: Bitmap? = null
-    private var eraserCanvas: Canvas? = null
-    private val undoSnapshots = ArrayDeque<Bitmap>()
+    private var legacyEraserMask: Bitmap? = null
+    private var nextLayerNumber = 2
 
-    private var activeStrokeBackup: Bitmap? = null
-    private var activePath: Path? = null
+    private val undoStack = ArrayDeque<List<DrawingLayer>>()
+    private val activePoints = ArrayList<Point2D>()
+    private var preStrokeLayersSnapshot: List<DrawingLayer>? = null
+    private var activeStrokeLayerId: String? = null
     private var activeStrokeIsDraw = false
-    private var activeStrokeMoved = false
-    private var lastStrokeBitmapPt: Point2D? = null
+    private var activeStrokeRadiusBasePx = 2f
 
-    private var dirtyLinePreview = false
-    private var dirtyEraserMask = false
-    private var eraserCleared = false
-    private var transparentInkDirty = false
+    private var dirtyLayers = false
+    private var deleteLegacyMaskOnSave = false
     private var saveJob: Job? = null
     private var thicknessJob: Job? = null
-
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        style = Paint.Style.FILL
-    }
 
     init {
         viewModelScope.launch {
@@ -118,26 +130,44 @@ class ProjectViewModel(
                 val entity = dao.getById(projectId) ?: return@withContext null
                 val orig = fileStore.loadOriginalCrop(projectId)
                 val ink = fileStore.loadInkMap(projectId)
-                val maskLoaded = fileStore.loadEraserMask(projectId)
+                val legacyMask = fileStore.loadEraserMask(projectId)
+                val storedLayers = layersStore.load(projectId)
                 val rawLines = if (ink != null) {
                     BitmapCodec.rawImageToBitmap(converter.renderLines(ink, entity.thickness))
                 } else {
                     fileStore.loadLinePreview(projectId)
                 }
-                val maskW = rawLines?.width ?: orig?.width ?: 512
-                val maskH = rawLines?.height ?: orig?.height ?: 512
-                val mask = if (maskLoaded != null && maskLoaded.width == maskW && maskLoaded.height == maskH) {
-                    maskLoaded
-                } else {
-                    Bitmap.createBitmap(maskW, maskH, Bitmap.Config.ARGB_8888)
+                val baseW = rawLines?.width ?: orig?.width ?: 512
+                val baseH = rawLines?.height ?: orig?.height ?: 512
+                val validLegacyMask = legacyMask?.takeIf {
+                    it.width == baseW && it.height == baseH
                 }
-                val composited = if (rawLines != null) {
-                    BitmapCodec.compositeLineWithEraser(rawLines, mask)
-                } else {
-                    null
+                val transparentBase = rawLines?.let {
+                    val baseWithLegacy = BitmapCodec.compositeLineWithEraser(it, validLegacyMask)
+                    val transparent = BitmapCodec.toTransparentInkBitmap(baseWithLegacy)
+                    baseWithLegacy.recycle()
+                    transparent
                 }
-                val transparent = composited?.let { BitmapCodec.toTransparentInkBitmap(it) }
-                LoadedBundle(entity, orig, ink, rawLines, mask, composited, transparent)
+
+                val layers = storedLayers?.layers ?: DrawingLayer.defaultLayers()
+                val activeId = storedLayers?.activeLayerId?.takeIf { id ->
+                    layers.any { it.id == id }
+                } ?: layers.last().id
+                val nextNum = storedLayers?.nextLayerNumber ?: inferNextLayerNumber(layers)
+
+                LoadedBundle(
+                    entity = entity,
+                    original = orig,
+                    inkMap = ink,
+                    rawLines = rawLines,
+                    legacyMask = validLegacyMask,
+                    transparentBase = transparentBase,
+                    baseWidth = baseW,
+                    baseHeight = baseH,
+                    layers = layers,
+                    activeLayerId = activeId,
+                    nextLayerNumber = nextNum,
+                )
             }
 
             if (loaded == null) {
@@ -147,8 +177,8 @@ class ProjectViewModel(
 
             cachedInkMap = loaded.inkMap
             rawRenderedLines = loaded.rawLines
-            eraserMask = loaded.mask
-            eraserCanvas = Canvas(loaded.mask)
+            legacyEraserMask = loaded.legacyMask
+            nextLayerNumber = loaded.nextLayerNumber
 
             _uiState.update {
                 it.copy(
@@ -156,12 +186,22 @@ class ProjectViewModel(
                     notFound = false,
                     project = loaded.entity,
                     originalBitmap = loaded.original,
-                    compositedLineBitmap = loaded.composited,
-                    transparentInkBitmap = loaded.transparent,
+                    transparentBaseInkBitmap = loaded.transparentBase,
+                    baseWidth = loaded.baseWidth,
+                    baseHeight = loaded.baseHeight,
+                    layers = loaded.layers,
+                    activeLayerId = loaded.activeLayerId,
                     lineRevision = it.lineRevision + 1,
                 )
             }
         }
+    }
+
+    private fun inferNextLayerNumber(layers: List<DrawingLayer>): Int {
+        val maxExisting = layers.mapNotNull { layer ->
+            layer.id.removePrefix("layer_").toIntOrNull()
+        }.maxOrNull() ?: 1
+        return (maxExisting + 1).coerceAtLeast(2)
     }
 
     private data class LoadedBundle(
@@ -169,23 +209,30 @@ class ProjectViewModel(
         val original: Bitmap?,
         val inkMap: InkMap?,
         val rawLines: Bitmap?,
-        val mask: Bitmap,
-        val composited: Bitmap?,
-        val transparent: Bitmap?,
+        val legacyMask: Bitmap?,
+        val transparentBase: Bitmap?,
+        val baseWidth: Int,
+        val baseHeight: Int,
+        val layers: List<DrawingLayer>,
+        val activeLayerId: String,
+        val nextLayerNumber: Int,
     )
 
     fun setViewMode(mode: PatternViewMode) {
-        if (mode == PatternViewMode.BLEND && transparentInkDirty) {
-            rebuildCompositedLines(includeTransparentInk = true)
-        }
         _uiState.update { it.copy(viewMode = mode) }
     }
 
     fun toggleRefineSidebar(forceOpen: Boolean? = null) {
         _uiState.update { state ->
             val nextOpen = forceOpen ?: !state.isRefineOpen
+            val nextActiveId = if (nextOpen && state.layers.none { it.id == state.activeLayerId }) {
+                state.layers.lastOrNull()?.id ?: DrawingLayer.BASE_LAYER_ID
+            } else {
+                state.activeLayerId
+            }
             state.copy(
                 isRefineOpen = nextOpen,
+                activeLayerId = nextActiveId,
                 viewMode = if (nextOpen && state.viewMode == PatternViewMode.PHOTO) {
                     PatternViewMode.LINE
                 } else {
@@ -206,7 +253,9 @@ class ProjectViewModel(
         _uiState.update { state ->
             state.copy(
                 canvasTool = tool,
-                viewMode = if ((tool == CanvasTool.DRAW || tool == CanvasTool.ERASE) && state.viewMode == PatternViewMode.PHOTO) {
+                viewMode = if ((tool == CanvasTool.DRAW || tool == CanvasTool.ERASE) &&
+                    state.viewMode == PatternViewMode.PHOTO
+                ) {
                     PatternViewMode.LINE
                 } else {
                     state.viewMode
@@ -215,12 +264,155 @@ class ProjectViewModel(
         }
     }
 
-    fun setPenSize(size: PenBrushSize) {
-        _uiState.update { it.copy(penSize = size) }
+    fun setPenDiameterDp(diameterDp: Float) {
+        val clamped = diameterDp.coerceIn(ProjectUiState.MIN_PEN_DP, ProjectUiState.MAX_PEN_DP)
+        _uiState.update { it.copy(penDiameterDp = clamped) }
     }
 
-    fun setBrushSize(size: EraserBrushSize) {
-        _uiState.update { it.copy(brushSize = size) }
+    fun setEraserDiameterDp(diameterDp: Float) {
+        val clamped = diameterDp.coerceIn(ProjectUiState.MIN_ERASER_DP, ProjectUiState.MAX_ERASER_DP)
+        _uiState.update { it.copy(eraserDiameterDp = clamped) }
+    }
+
+    fun selectLayer(layerId: String) {
+        if (_uiState.value.layers.none { it.id == layerId }) return
+        _uiState.update { it.copy(activeLayerId = layerId) }
+        dirtyLayers = true
+        scheduleSave()
+    }
+
+    fun addLayer() {
+        val current = _uiState.value
+        pushUndoSnapshot(current.layers)
+        val newId = "layer_$nextLayerNumber"
+        val newName = "Layer $nextLayerNumber"
+        nextLayerNumber++
+        val newLayer = DrawingLayer(
+            id = newId,
+            name = newName,
+            isBase = false,
+            isVisible = true,
+        )
+        _uiState.update {
+            it.copy(
+                layers = it.layers + newLayer,
+                activeLayerId = newId,
+                canvasTool = CanvasTool.DRAW,
+                canUndo = undoStack.isNotEmpty(),
+                lineRevision = it.lineRevision + 1,
+            )
+        }
+        dirtyLayers = true
+        scheduleSave()
+    }
+
+    fun toggleLayerVisibility(layerId: String) {
+        _uiState.update { state ->
+            val updated = state.layers.map { layer ->
+                if (layer.id == layerId) layer.copy(isVisible = !layer.isVisible) else layer
+            }
+            state.copy(
+                layers = updated,
+                lineRevision = state.lineRevision + 1,
+            )
+        }
+        dirtyLayers = true
+        scheduleSave()
+    }
+
+    fun moveLayerUp(layerId: String) {
+        val current = _uiState.value.layers
+        val idx = current.indexOfFirst { it.id == layerId }
+        if (idx <= 0 || idx >= current.lastIndex || current[idx].isBase) return
+        pushUndoSnapshot(current)
+        val mutable = current.toMutableList()
+        val item = mutable.removeAt(idx)
+        mutable.add(idx + 1, item)
+        _uiState.update {
+            it.copy(
+                layers = mutable,
+                canUndo = undoStack.isNotEmpty(),
+                lineRevision = it.lineRevision + 1,
+            )
+        }
+        dirtyLayers = true
+        scheduleSave()
+    }
+
+    fun moveLayerDown(layerId: String) {
+        val current = _uiState.value.layers
+        val idx = current.indexOfFirst { it.id == layerId }
+        // Keep Layer Dasar pinned at index 0.
+        if (idx <= 1 || current[idx].isBase) return
+        pushUndoSnapshot(current)
+        val mutable = current.toMutableList()
+        val item = mutable.removeAt(idx)
+        mutable.add(idx - 1, item)
+        _uiState.update {
+            it.copy(
+                layers = mutable,
+                canUndo = undoStack.isNotEmpty(),
+                lineRevision = it.lineRevision + 1,
+            )
+        }
+        dirtyLayers = true
+        scheduleSave()
+    }
+
+    fun openRenameLayerDialog(layerId: String) {
+        val target = _uiState.value.layers.firstOrNull { it.id == layerId } ?: return
+        if (target.isBase) return
+        _uiState.update { it.copy(renameLayerTarget = target) }
+    }
+
+    fun closeRenameLayerDialog() {
+        _uiState.update { it.copy(renameLayerTarget = null) }
+    }
+
+    fun renameLayer(layerId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) {
+            closeRenameLayerDialog()
+            return
+        }
+        val current = _uiState.value.layers
+        pushUndoSnapshot(current)
+        _uiState.update { state ->
+            val updated = state.layers.map { layer ->
+                if (layer.id == layerId && !layer.isBase) layer.copy(name = clean) else layer
+            }
+            state.copy(
+                layers = updated,
+                renameLayerTarget = null,
+                canUndo = undoStack.isNotEmpty(),
+            )
+        }
+        dirtyLayers = true
+        scheduleSave()
+    }
+
+    fun deleteLayer(layerId: String) {
+        val current = _uiState.value
+        val idx = current.layers.indexOfFirst { it.id == layerId }
+        if (idx == -1 || current.layers[idx].isBase) return
+        pushUndoSnapshot(current.layers)
+        val remaining = current.layers.filterNot { it.id == layerId }
+        val nextActiveId = if (current.activeLayerId == layerId) {
+            val fallbackIdx = (idx - 1).coerceIn(0, remaining.lastIndex)
+            remaining[fallbackIdx].id
+        } else {
+            current.activeLayerId
+        }
+        _uiState.update {
+            it.copy(
+                layers = remaining,
+                activeLayerId = nextActiveId,
+                canUndo = undoStack.isNotEmpty(),
+                lineRevision = it.lineRevision + 1,
+            )
+        }
+        dirtyLayers = true
+        scheduleSave()
     }
 
     fun toggleRotateBar() {
@@ -285,7 +477,7 @@ class ProjectViewModel(
 
     fun stepWidthCm(delta: Float) {
         val current = _uiState.value.project?.widthCm ?: return
-        val rounded = kotlin.math.round((current + delta) * 10f) / 10f
+        val rounded = round((current + delta) * 10f) / 10f
         setWidthCm(rounded)
     }
 
@@ -331,158 +523,215 @@ class ProjectViewModel(
         val ink = cachedInkMap ?: return
         thicknessJob?.cancel()
         thicknessJob = viewModelScope.launch {
-            val rendered = withContext(Dispatchers.Default) {
-                BitmapCodec.rawImageToBitmap(converter.renderLines(ink, clamped))
+            val transparent = withContext(Dispatchers.Default) {
+                val rendered = BitmapCodec.rawImageToBitmap(converter.renderLines(ink, clamped))
+                rawRenderedLines = rendered
+                val baseWithLegacy = BitmapCodec.compositeLineWithEraser(rendered, legacyEraserMask)
+                val out = BitmapCodec.toTransparentInkBitmap(baseWithLegacy)
+                baseWithLegacy.recycle()
+                out
             }
-            rawRenderedLines = rendered
-            dirtyLinePreview = true
-            rebuildCompositedLines()
+            dirtyLayers = true
+            _uiState.update {
+                it.copy(
+                    transparentBaseInkBitmap = transparent,
+                    lineRevision = it.lineRevision + 1,
+                )
+            }
             scheduleSave()
         }
     }
 
     fun beginManualStroke(
-        bitmapPt: Point2D,
-        brushRadiusBitmapPx: Float,
+        basePt: Point2D,
+        brushRadiusBasePx: Float,
         isDrawInk: Boolean,
     ) {
-        val mask = eraserMask ?: return
-        val canvas = eraserCanvas ?: return
-        val strokeColor = if (isDrawInk) INK_DRAW_COLOR else Color.WHITE
-        activeStrokeBackup = mask.copy(Bitmap.Config.ARGB_8888, true)
+        val state = _uiState.value
+        val targetLayer = state.activeLayer ?: return
+        preStrokeLayersSnapshot = state.layers
+        activeStrokeLayerId = targetLayer.id
         activeStrokeIsDraw = isDrawInk
-        activeStrokeMoved = false
-        activePath = Path().apply { moveTo(bitmapPt.x, bitmapPt.y) }
-        dotPaint.color = strokeColor
-        canvas.drawCircle(bitmapPt.x, bitmapPt.y, brushRadiusBitmapPx.coerceAtLeast(1.2f), dotPaint)
-        lastStrokeBitmapPt = bitmapPt
-        rebuildCompositedLines(includeTransparentInk = _uiState.value.viewMode == PatternViewMode.BLEND)
-    }
+        activeStrokeRadiusBasePx = brushRadiusBasePx.coerceAtLeast(0.8f)
+        activePoints.clear()
+        activePoints.add(basePt)
 
-    fun continueManualStroke(
-        bitmapPt: Point2D,
-        brushRadiusBitmapPx: Float,
-        isDrawInk: Boolean,
-    ) {
-        val backup = activeStrokeBackup ?: return
-        val path = activePath ?: return
-        val prev = lastStrokeBitmapPt ?: bitmapPt
-        val midX = (prev.x + bitmapPt.x) * 0.5f
-        val midY = (prev.y + bitmapPt.y) * 0.5f
-        path.quadTo(prev.x, prev.y, midX, midY)
-        activeStrokeMoved = true
-        lastStrokeBitmapPt = bitmapPt
-
-        val restored = backup.copy(Bitmap.Config.ARGB_8888, true)
-        val canvas = Canvas(restored)
-        val strokeColor = if (isDrawInk) INK_DRAW_COLOR else Color.WHITE
-        strokePaint.color = strokeColor
-        strokePaint.strokeWidth = (brushRadiusBitmapPx * 2f).coerceAtLeast(2.4f)
-        canvas.drawPath(path, strokePaint)
-        eraserMask?.recycle()
-        eraserMask = restored
-        eraserCanvas = canvas
-        rebuildCompositedLines(includeTransparentInk = _uiState.value.viewMode == PatternViewMode.BLEND)
-    }
-
-    fun endManualStroke() {
-        val backup = activeStrokeBackup
-        if (backup != null) {
-            if (activeStrokeMoved) {
-                val path = activePath
-                val lastPt = lastStrokeBitmapPt
-                val canvas = eraserCanvas
-                if (path != null && lastPt != null && canvas != null) {
-                    path.lineTo(lastPt.x, lastPt.y)
-                    val color = if (activeStrokeIsDraw) INK_DRAW_COLOR else Color.WHITE
-                    strokePaint.color = color
-                    canvas.drawPath(path, strokePaint)
-                }
-            }
-            undoSnapshots.addLast(backup)
-            while (undoSnapshots.size > MAX_UNDO_STEPS) {
-                undoSnapshots.removeFirst().recycle()
-            }
-            activeStrokeBackup = null
-            activePath = null
-            activeStrokeMoved = false
-            lastStrokeBitmapPt = null
-            dirtyEraserMask = true
-            dirtyLinePreview = true
-            eraserCleared = false
-            _uiState.update { it.copy(canUndo = undoSnapshots.isNotEmpty()) }
-            rebuildCompositedLines(includeTransparentInk = true)
-            scheduleSave()
+        val unhiddenLayers = if (!targetLayer.isVisible) {
+            state.layers.map { if (it.id == targetLayer.id) it.copy(isVisible = true) else it }
+        } else {
+            state.layers
+        }
+        val activeStroke = ActiveManualStroke(
+            layerId = targetLayer.id,
+            stroke = ManualStroke(
+                isDrawInk = isDrawInk,
+                radiusBasePx = activeStrokeRadiusBasePx,
+                points = activePoints.toList(),
+            ),
+        )
+        _uiState.update {
+            it.copy(
+                layers = unhiddenLayers,
+                activeStroke = activeStroke,
+                lineRevision = it.lineRevision + 1,
+            )
         }
     }
 
-    // Rolls back a partial 1-finger stroke when a second finger turns the gesture into pinch-zoom.
-    fun cancelManualStroke() {
-        val backup = activeStrokeBackup ?: return
-        eraserMask = backup
-        eraserCanvas = Canvas(backup)
-        activeStrokeBackup = null
-        activePath = null
-        activeStrokeMoved = false
-        lastStrokeBitmapPt = null
-        rebuildCompositedLines(includeTransparentInk = true)
+    fun continueManualStroke(
+        basePt: Point2D,
+        brushRadiusBasePx: Float,
+        isDrawInk: Boolean,
+    ) {
+        val layerId = activeStrokeLayerId ?: return
+        val lastPt = activePoints.lastOrNull()
+        val minDist = (0.4f * activeStrokeRadiusBasePx).coerceIn(0.35f, 2.0f)
+        if (lastPt != null && hypot(basePt.x - lastPt.x, basePt.y - lastPt.y) < minDist) {
+            return
+        }
+        activePoints.add(basePt)
+        val activeStroke = ActiveManualStroke(
+            layerId = layerId,
+            stroke = ManualStroke(
+                isDrawInk = isDrawInk,
+                radiusBasePx = brushRadiusBasePx.coerceAtLeast(0.8f),
+                points = activePoints.toList(),
+            ),
+        )
+        _uiState.update {
+            it.copy(
+                activeStroke = activeStroke,
+                lineRevision = it.lineRevision + 1,
+            )
+        }
     }
 
-    fun undoErase() {
-        val prev = undoSnapshots.removeLastOrNull() ?: return
-        eraserMask = prev
-        eraserCanvas = Canvas(prev)
-        dirtyEraserMask = true
-        dirtyLinePreview = true
-        _uiState.update { it.copy(canUndo = undoSnapshots.isNotEmpty()) }
-        rebuildCompositedLines(includeTransparentInk = true)
+    fun endManualStroke() {
+        val layerId = activeStrokeLayerId ?: return
+        val snapshot = preStrokeLayersSnapshot
+        val pointsCopy = activePoints.toList()
+        val stroke = if (pointsCopy.isNotEmpty()) {
+            ManualStroke(
+                isDrawInk = activeStrokeIsDraw,
+                radiusBasePx = activeStrokeRadiusBasePx,
+                points = pointsCopy,
+            )
+        } else {
+            null
+        }
+
+        activeStrokeLayerId = null
+        preStrokeLayersSnapshot = null
+        activePoints.clear()
+
+        if (stroke == null || snapshot == null) {
+            _uiState.update { it.copy(activeStroke = null) }
+            return
+        }
+
+        pushUndoSnapshot(snapshot)
+        _uiState.update { state ->
+            val updatedLayers = state.layers.map { layer ->
+                if (layer.id == layerId) {
+                    layer.copy(isVisible = true, strokes = layer.strokes + stroke)
+                } else {
+                    layer
+                }
+            }
+            state.copy(
+                layers = updatedLayers,
+                activeStroke = null,
+                canUndo = undoStack.isNotEmpty(),
+                lineRevision = state.lineRevision + 1,
+            )
+        }
+        dirtyLayers = true
         scheduleSave()
     }
 
-    fun resetRefine() {
-        val mask = eraserMask ?: return
-        undoSnapshots.forEach { it.recycle() }
-        undoSnapshots.clear()
-        val blank = Bitmap.createBitmap(mask.width, mask.height, Bitmap.Config.ARGB_8888)
-        eraserMask = blank
-        eraserCanvas = Canvas(blank)
-        eraserCleared = true
-        dirtyEraserMask = false
-        dirtyLinePreview = true
-        _uiState.update { it.copy(canUndo = false) }
+    fun cancelManualStroke() {
+        val snapshot = preStrokeLayersSnapshot
+        activeStrokeLayerId = null
+        preStrokeLayersSnapshot = null
+        activePoints.clear()
+        _uiState.update { state ->
+            state.copy(
+                layers = snapshot ?: state.layers,
+                activeStroke = null,
+                lineRevision = state.lineRevision + 1,
+            )
+        }
+    }
+
+    fun undoErase() {
+        val prev = undoStack.removeLastOrNull() ?: return
+        val curActive = _uiState.value.activeLayerId
+        val safeActive = if (prev.any { it.id == curActive }) curActive else prev.last().id
+        _uiState.update {
+            it.copy(
+                layers = prev,
+                activeLayerId = safeActive,
+                canUndo = undoStack.isNotEmpty(),
+                lineRevision = it.lineRevision + 1,
+            )
+        }
+        dirtyLayers = true
+        scheduleSave()
+    }
+
+    fun requestResetRefine() {
+        _uiState.update { it.copy(showResetConfirmDialog = true) }
+    }
+
+    fun dismissResetConfirm() {
+        _uiState.update { it.copy(showResetConfirmDialog = false) }
+    }
+
+    fun confirmResetRefine() {
+        val current = _uiState.value
+        pushUndoSnapshot(current.layers)
+        legacyEraserMask?.recycle()
+        legacyEraserMask = null
+        deleteLegacyMaskOnSave = true
+        nextLayerNumber = 2
+        val freshLayers = DrawingLayer.defaultLayers()
+        _uiState.update {
+            it.copy(
+                layers = freshLayers,
+                activeLayerId = "layer_1",
+                showResetConfirmDialog = false,
+                canUndo = undoStack.isNotEmpty(),
+                lineRevision = it.lineRevision + 1,
+            )
+        }
         updateProject { it.copy(thickness = 3) }
+        dirtyLayers = true
 
         val ink = cachedInkMap
         if (ink != null) {
             viewModelScope.launch {
-                rawRenderedLines = withContext(Dispatchers.Default) {
-                    BitmapCodec.rawImageToBitmap(converter.renderLines(ink, 3))
+                val transparent = withContext(Dispatchers.Default) {
+                    val rendered = BitmapCodec.rawImageToBitmap(converter.renderLines(ink, 3))
+                    rawRenderedLines = rendered
+                    BitmapCodec.toTransparentInkBitmap(rendered)
                 }
-                rebuildCompositedLines(includeTransparentInk = true)
+                _uiState.update {
+                    it.copy(
+                        transparentBaseInkBitmap = transparent,
+                        lineRevision = it.lineRevision + 1,
+                    )
+                }
                 scheduleSave(immediate = true)
             }
         } else {
-            rebuildCompositedLines(includeTransparentInk = true)
             scheduleSave(immediate = true)
         }
     }
 
-    private fun rebuildCompositedLines(includeTransparentInk: Boolean = true) {
-        val raw = rawRenderedLines ?: return
-        val composited = BitmapCodec.compositeLineWithEraser(raw, eraserMask)
-        val transparent = if (includeTransparentInk) {
-            transparentInkDirty = false
-            BitmapCodec.toTransparentInkBitmap(composited)
-        } else {
-            transparentInkDirty = true
-            _uiState.value.transparentInkBitmap
-        }
-        _uiState.update {
-            it.copy(
-                compositedLineBitmap = composited,
-                transparentInkBitmap = transparent,
-                lineRevision = it.lineRevision + 1,
-            )
+    private fun pushUndoSnapshot(layers: List<DrawingLayer>) {
+        undoStack.addLast(layers)
+        while (undoStack.size > MAX_UNDO_STEPS) {
+            undoStack.removeFirst()
         }
     }
 
@@ -510,49 +759,93 @@ class ProjectViewModel(
     }
 
     private suspend fun persistNow() {
-        val project = _uiState.value.project ?: return
-        val saveMask = dirtyEraserMask
-        val savePreview = dirtyLinePreview
-        val clearMask = eraserCleared
-        val maskSnapshot = if (saveMask) eraserMask?.copy(Bitmap.Config.ARGB_8888, false) else null
-        val previewSnapshot = if (savePreview) _uiState.value.compositedLineBitmap?.copy(Bitmap.Config.ARGB_8888, false) else null
+        val state = _uiState.value
+        val project = state.project ?: return
+        val saveLayers = dirtyLayers
+        val clearLegacy = deleteLegacyMaskOnSave
+        val layersSnapshot = if (saveLayers) state.layers else null
+        val activeIdSnapshot = state.activeLayerId
+        val nextNumSnapshot = nextLayerNumber
+        val baseWSnapshot = state.baseWidth
+        val baseHSnapshot = state.baseHeight
+        val baseInkSnapshot = if (saveLayers) {
+            state.transparentBaseInkBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            null
+        }
 
-        dirtyEraserMask = false
-        dirtyLinePreview = false
-        eraserCleared = false
+        dirtyLayers = false
+        deleteLegacyMaskOnSave = false
 
         withContext(Dispatchers.IO) {
             dao.update(project)
-            if (clearMask) {
+            if (clearLegacy) {
                 fileStore.deleteEraserMask(project.id)
-            } else if (maskSnapshot != null) {
-                fileStore.saveEraserMask(project.id, maskSnapshot)
-                maskSnapshot.recycle()
             }
-            if (previewSnapshot != null) {
-                fileStore.saveLinePreview(project.id, previewSnapshot)
-                previewSnapshot.recycle()
+            if (layersSnapshot != null) {
+                val exported = PatternLayerRasterizer.renderPreviewBitmap(
+                    baseWidth = baseWSnapshot,
+                    baseHeight = baseHSnapshot,
+                    transparentBaseInk = baseInkSnapshot,
+                    layers = layersSnapshot,
+                )
+                baseInkSnapshot?.recycle()
+                fileStore.saveLinePreview(project.id, exported.bitmap)
+                exported.bitmap.recycle()
+                layersStore.save(
+                    project.id,
+                    StoredProjectLayers(
+                        layers = layersSnapshot,
+                        activeLayerId = activeIdSnapshot,
+                        nextLayerNumber = nextNumSnapshot,
+                        lineWidthScale = exported.widthScaleRatio,
+                    ),
+                )
             }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
-        val project = _uiState.value.project ?: return
-        val maskSnapshot = if (dirtyEraserMask) eraserMask?.copy(Bitmap.Config.ARGB_8888, false) else null
-        val previewSnapshot = if (dirtyLinePreview) _uiState.value.compositedLineBitmap?.copy(Bitmap.Config.ARGB_8888, false) else null
-        val clearMask = eraserCleared
-        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val saveLayers = dirtyLayers
+        val clearLegacy = deleteLegacyMaskOnSave
+        val layersSnapshot = if (saveLayers) state.layers else null
+        val activeIdSnapshot = state.activeLayerId
+        val nextNumSnapshot = nextLayerNumber
+        val baseWSnapshot = state.baseWidth
+        val baseHSnapshot = state.baseHeight
+        val baseInkSnapshot = if (saveLayers) {
+            state.transparentBaseInkBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            null
+        }
+
+        runBlocking(Dispatchers.IO) {
             dao.update(project)
-            if (clearMask) {
+            if (clearLegacy) {
                 fileStore.deleteEraserMask(project.id)
-            } else if (maskSnapshot != null) {
-                fileStore.saveEraserMask(project.id, maskSnapshot)
-                maskSnapshot.recycle()
             }
-            if (previewSnapshot != null) {
-                fileStore.saveLinePreview(project.id, previewSnapshot)
-                previewSnapshot.recycle()
+            if (layersSnapshot != null) {
+                val exported = PatternLayerRasterizer.renderPreviewBitmap(
+                    baseWidth = baseWSnapshot,
+                    baseHeight = baseHSnapshot,
+                    transparentBaseInk = baseInkSnapshot,
+                    layers = layersSnapshot,
+                )
+                baseInkSnapshot?.recycle()
+                fileStore.saveLinePreview(project.id, exported.bitmap)
+                exported.bitmap.recycle()
+                layersStore.save(
+                    project.id,
+                    StoredProjectLayers(
+                        layers = layersSnapshot,
+                        activeLayerId = activeIdSnapshot,
+                        nextLayerNumber = nextNumSnapshot,
+                        lineWidthScale = exported.widthScaleRatio,
+                    ),
+                )
             }
         }
     }
@@ -565,8 +858,7 @@ class ProjectViewModel(
     }
 
     companion object {
-        private const val MAX_UNDO_STEPS = 15
-        private const val INK_DRAW_COLOR = 0xFF141414.toInt()
+        private const val MAX_UNDO_STEPS = 30
 
         fun factory(application: Application, projectId: Long): ViewModelProvider.Factory {
             return object : ViewModelProvider.Factory {
