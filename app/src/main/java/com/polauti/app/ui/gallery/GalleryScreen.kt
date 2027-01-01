@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material3.AlertDialog
@@ -83,6 +84,7 @@ fun GalleryScreen(
     viewModel: GalleryViewModel,
     onAddNew: () -> Unit,
     onOpenProject: (Long) -> Unit,
+    onOpenPrintDraft: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -138,8 +140,36 @@ fun GalleryScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (state.allCount > 0 || state.draftCount > 0) {
+                        OutlinedButton(
+                            onClick = onOpenPrintDraft,
+                            modifier = Modifier.height(50.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                width = if (state.draftCount > 0) 2.dp else 1.5.dp,
+                                color = if (state.draftCount > 0) PolaUtiColors.PrintSlate else PolaUtiColors.BorderStrong,
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (state.draftCount > 0) PolaUtiColors.PrintSlate.copy(alpha = 0.10f) else PolaUtiColors.SurfaceMuted,
+                                contentColor = if (state.draftCount > 0) PolaUtiColors.PrintSlate else PolaUtiColors.InkPrimary,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Print,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (state.draftCount > 0) "Draft A4 (${state.draftCount})" else "Cetak A4",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+
                     OutlinedButton(
                         onClick = viewModel::openCalibration,
                         modifier = Modifier.height(50.dp),

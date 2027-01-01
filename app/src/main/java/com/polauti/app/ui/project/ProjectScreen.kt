@@ -235,12 +235,20 @@ fun ProjectScreen(
                             return@awaitEachGesture
                         }
 
-                        var erasing = st.isRefineOpen && st.canvasTool == CanvasTool.ERASE && st.viewMode != PatternViewMode.PHOTO
+                        var manualTool = st.isRefineOpen &&
+                            (st.canvasTool == CanvasTool.DRAW || st.canvasTool == CanvasTool.ERASE) &&
+                            st.viewMode != PatternViewMode.PHOTO
+                        val isDrawInk = st.canvasTool == CanvasTool.DRAW
                         val pInit = st.project ?: return@awaitEachGesture
                         val lineBmp = st.compositedLineBitmap
 
-                        if (erasing && lineBmp != null) {
-                            val screenRadiusPx = with(density) { (st.brushSize.screenDiameterDp / 2f).dp.toPx() }
+                        if (manualTool && lineBmp != null) {
+                            val activeDiameterDp = if (isDrawInk) {
+                                st.penSize.screenDiameterDp
+                            } else {
+                                st.brushSize.screenDiameterDp
+                            }
+                            val screenRadiusPx = with(density) { (activeDiameterDp / 2f).dp.toPx() }
                             val patternW = (pInit.widthCm * st.pxPerCm).coerceAtLeast(1f)
                             val bmpRadius = PatternTransformMath.screenBrushRadiusToBitmapPx(
                                 screenRadiusPx = screenRadiusPx,
@@ -262,7 +270,7 @@ fun ProjectScreen(
                                 bitmapWidth = lineBmp.width,
                                 bitmapHeight = lineBmp.height,
                             )
-                            viewModel.beginEraseStroke(pt, bmpRadius)
+                            viewModel.beginManualStroke(pt, bmpRadius, isDrawInk = isDrawInk)
                             brushIndicatorPos = firstDown.position
                         }
 
@@ -271,8 +279,8 @@ fun ProjectScreen(
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
                             if (pressed.isEmpty()) {
-                                if (erasing && !multiTouchActive) {
-                                    viewModel.endEraseStroke()
+                                if (manualTool && !multiTouchActive) {
+                                    viewModel.endManualStroke()
                                 }
                                 brushIndicatorPos = null
                                 break
@@ -282,9 +290,9 @@ fun ProjectScreen(
                             val curProject = cur.project ?: continue
 
                             if (pressed.size >= 2) {
-                                if (erasing && !multiTouchActive) {
-                                    viewModel.cancelEraseStroke()
-                                    erasing = false
+                                if (manualTool && !multiTouchActive) {
+                                    viewModel.cancelManualStroke()
+                                    manualTool = false
                                     brushIndicatorPos = null
                                 }
                                 multiTouchActive = true
@@ -294,11 +302,16 @@ fun ProjectScreen(
                                     viewModel.applyPanAndZoom(pan.x, pan.y, zoom)
                                 }
                                 event.changes.forEach { it.consume() }
-                            } else if (erasing && !multiTouchActive) {
+                            } else if (manualTool && !multiTouchActive) {
                                 val change = pressed.first()
                                 val bmp = cur.compositedLineBitmap
                                 if (bmp != null) {
-                                    val screenRadiusPx = with(density) { (cur.brushSize.screenDiameterDp / 2f).dp.toPx() }
+                                    val activeDiameterDp = if (isDrawInk) {
+                                        cur.penSize.screenDiameterDp
+                                    } else {
+                                        cur.brushSize.screenDiameterDp
+                                    }
+                                    val screenRadiusPx = with(density) { (activeDiameterDp / 2f).dp.toPx() }
                                     val patternW = (curProject.widthCm * cur.pxPerCm).coerceAtLeast(1f)
                                     val bmpRadius = PatternTransformMath.screenBrushRadiusToBitmapPx(
                                         screenRadiusPx = screenRadiusPx,
@@ -320,7 +333,7 @@ fun ProjectScreen(
                                         bitmapWidth = bmp.width,
                                         bitmapHeight = bmp.height,
                                     )
-                                    viewModel.continueEraseStroke(pt, bmpRadius)
+                                    viewModel.continueManualStroke(pt, bmpRadius, isDrawInk = isDrawInk)
                                     brushIndicatorPos = change.position
                                 }
                                 change.consume()
@@ -392,10 +405,22 @@ fun ProjectScreen(
                 }
 
                 val indicator = brushIndicatorPos
-                if (indicator != null && state.isRefineOpen && state.canvasTool == CanvasTool.ERASE && !state.isLocked) {
-                    val radiusPx = (state.brushSize.screenDiameterDp / 2f).dp.toPx()
+                if (indicator != null && state.isRefineOpen && !state.isLocked &&
+                    (state.canvasTool == CanvasTool.DRAW || state.canvasTool == CanvasTool.ERASE)
+                ) {
+                    val isDraw = state.canvasTool == CanvasTool.DRAW
+                    val diameterDp = if (isDraw) {
+                        state.penSize.screenDiameterDp.coerceAtLeast(8f)
+                    } else {
+                        state.brushSize.screenDiameterDp
+                    }
+                    val radiusPx = (diameterDp / 2f).dp.toPx()
                     drawCircle(
-                        color = PolaUtiColors.BotanicalGreen.copy(alpha = 0.7f),
+                        color = if (isDraw) {
+                            PolaUtiColors.InkPrimary.copy(alpha = 0.75f)
+                        } else {
+                            PolaUtiColors.BotanicalGreen.copy(alpha = 0.7f)
+                        },
                         radius = radiusPx,
                         center = indicator,
                         style = Stroke(width = 2.dp.toPx()),
@@ -502,10 +527,12 @@ fun ProjectScreen(
                 RefineSidebar(
                     canvasTool = state.canvasTool,
                     thickness = project.thickness,
+                    penSize = state.penSize,
                     brushSize = state.brushSize,
                     canUndo = state.canUndo,
                     onSelectTool = viewModel::setCanvasTool,
                     onThicknessChange = viewModel::updateThickness,
+                    onSelectPenSize = viewModel::setPenSize,
                     onSelectBrush = viewModel::setBrushSize,
                     onUndo = viewModel::undoErase,
                     onReset = viewModel::resetRefine,

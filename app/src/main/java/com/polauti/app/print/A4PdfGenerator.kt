@@ -11,7 +11,7 @@ import java.io.ByteArrayOutputStream
 object A4PdfGenerator {
     fun generate(
         items: List<PrintSheetItem>,
-        loadLineBitmap: (projectId: Long) -> Bitmap?,
+        loadItemBitmap: (item: PrintSheetItem) -> Bitmap?,
     ): ByteArray {
         val doc = PdfDocument()
         try {
@@ -23,7 +23,7 @@ object A4PdfGenerator {
             val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
             for (item in items) {
-                val bmp = loadLineBitmap(item.projectId) ?: continue
+                val bmp = loadItemBitmap(item) ?: continue
                 val drawW = item.widthCm * A4Spec.PT_PER_CM
                 val drawH = item.unrotatedHeightCm * A4Spec.PT_PER_CM
                 val centerX = (item.xCm + item.placedWidthCm / 2f) * A4Spec.PT_PER_CM

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Undo
@@ -47,10 +48,12 @@ import kotlin.math.roundToInt
 fun RefineSidebar(
     canvasTool: CanvasTool,
     thickness: Int,
+    penSize: PenBrushSize,
     brushSize: EraserBrushSize,
     canUndo: Boolean,
     onSelectTool: (CanvasTool) -> Unit,
     onThicknessChange: (Int) -> Unit,
+    onSelectPenSize: (PenBrushSize) -> Unit,
     onSelectBrush: (EraserBrushSize) -> Unit,
     onUndo: () -> Unit,
     onReset: () -> Unit,
@@ -85,7 +88,7 @@ fun RefineSidebar(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Rapikan Garis",
+                        text = "Edit & Rapikan Garis",
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = PolaUtiColors.InkPrimary,
@@ -118,18 +121,25 @@ fun RefineSidebar(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         ToolChoiceButton(
-                            label = "Hapus Garis",
-                            icon = { Icon(Icons.Rounded.AutoFixOff, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = "Gambar",
+                            icon = { Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            selected = canvasTool == CanvasTool.DRAW,
+                            onClick = { onSelectTool(CanvasTool.DRAW) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        ToolChoiceButton(
+                            label = "Hapus",
+                            icon = { Icon(Icons.Rounded.AutoFixOff, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             selected = canvasTool == CanvasTool.ERASE,
                             onClick = { onSelectTool(CanvasTool.ERASE) },
                             modifier = Modifier.weight(1f),
                         )
                         ToolChoiceButton(
-                            label = "Geser Pola",
-                            icon = { Icon(Icons.Rounded.PanTool, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = "Geser",
+                            icon = { Icon(Icons.Rounded.PanTool, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             selected = canvasTool == CanvasTool.MOVE,
                             onClick = { onSelectTool(CanvasTool.MOVE) },
                             modifier = Modifier.weight(1f),
@@ -190,37 +200,75 @@ fun RefineSidebar(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = "Ukuran Penghapus",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = PolaUtiColors.InkPrimary,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            EraserBrushSize.entries.forEach { preset ->
-                                val selected = preset == brushSize
-                                Surface(
-                                    onClick = { onSelectBrush(preset) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) PolaUtiColors.BotanicalGreenSoft else PolaUtiColors.SurfaceMuted,
-                                    border = BorderStroke(
-                                        width = if (selected) 2.dp else 1.5.dp,
-                                        color = if (selected) PolaUtiColors.BotanicalGreen else PolaUtiColors.BorderWarm,
-                                    ),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = preset.label,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (selected) PolaUtiColors.BotanicalGreenDark else PolaUtiColors.InkPrimary,
-                                        )
+                        if (canvasTool == CanvasTool.DRAW) {
+                            Text(
+                                text = "Ukuran Pena",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PolaUtiColors.InkPrimary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                PenBrushSize.entries.forEach { preset ->
+                                    val selected = preset == penSize
+                                    Surface(
+                                        onClick = { onSelectPenSize(preset) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) PolaUtiColors.BotanicalGreenSoft else PolaUtiColors.SurfaceMuted,
+                                        border = BorderStroke(
+                                            width = if (selected) 2.dp else 1.5.dp,
+                                            color = if (selected) PolaUtiColors.BotanicalGreen else PolaUtiColors.BorderWarm,
+                                        ),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = preset.label,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) PolaUtiColors.BotanicalGreenDark else PolaUtiColors.InkPrimary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Ukuran Penghapus",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PolaUtiColors.InkPrimary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                EraserBrushSize.entries.forEach { preset ->
+                                    val selected = preset == brushSize
+                                    Surface(
+                                        onClick = { onSelectBrush(preset) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) PolaUtiColors.BotanicalGreenSoft else PolaUtiColors.SurfaceMuted,
+                                        border = BorderStroke(
+                                            width = if (selected) 2.dp else 1.5.dp,
+                                            color = if (selected) PolaUtiColors.BotanicalGreen else PolaUtiColors.BorderWarm,
+                                        ),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = preset.label,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) PolaUtiColors.BotanicalGreenDark else PolaUtiColors.InkPrimary,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -291,7 +339,7 @@ private fun ToolChoiceButton(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier.height(50.dp),
+        modifier = modifier.height(58.dp),
         shape = RoundedCornerShape(12.dp),
         color = if (selected) PolaUtiColors.BotanicalGreenSoft else PolaUtiColors.CardWhite,
         border = BorderStroke(
@@ -300,13 +348,13 @@ private fun ToolChoiceButton(
         ),
         contentColor = if (selected) PolaUtiColors.BotanicalGreenDark else PolaUtiColors.InkPrimary,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             icon()
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.height(3.dp))
             Text(text = label, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
     }

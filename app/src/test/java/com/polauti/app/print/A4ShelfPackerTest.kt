@@ -48,4 +48,15 @@ class A4ShelfPackerTest {
         assertEquals(5.0f, item.placedWidthCm, 0.001f)
         assertEquals(10.0f, item.placedHeightCm, 0.001f)
     }
+
+    @Test
+    fun packPreservesIndividualContentMode() {
+        val items = listOf(
+            PrintSheetItem(1, 1, "Garis A", 1.0f, 0f, 0f, 8.0f, contentMode = PrintContentMode.LINE),
+            PrintSheetItem(2, 2, "Warna B", 1.0f, 0f, 0f, 8.0f, contentMode = PrintContentMode.ORIGINAL),
+        )
+        val packed = A4ShelfPacker.pack(items)
+        assertEquals(PrintContentMode.LINE, packed[0].contentMode)
+        assertEquals(PrintContentMode.ORIGINAL, packed[1].contentMode)
+    }
 }

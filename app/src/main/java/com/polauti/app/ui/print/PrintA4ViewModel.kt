@@ -29,15 +29,11 @@ data class PrintA4UiState(
     val availableProjects: List<ProjectEntity> = emptyList(),
     val sheetItems: List<PrintSheetItem> = emptyList(),
     val selectedUid: Long? = null,
-    val contentMode: PrintContentMode = PrintContentMode.LINE,
     val lineBitmaps: Map<Long, Bitmap> = emptyMap(),
     val originalBitmaps: Map<Long, Bitmap> = emptyMap(),
     val statusMessage: String? = null,
     val isExporting: Boolean = false,
 ) {
-    val activeBitmaps: Map<Long, Bitmap>
-        get() = if (contentMode == PrintContentMode.ORIGINAL) originalBitmaps else lineBitmaps
-
     val selectedItem: PrintSheetItem?
         get() = sheetItems.firstOrNull { it.uid == selectedUid }
 }
@@ -50,6 +46,7 @@ class PrintA4ViewModel(
     private val app = application as PolaUtiApp
     private val dao = app.database.projectDao()
     private val fileStore = app.fileStore
+    private val draftStore = app.a4DraftStore
 
     private val _uiState = MutableStateFlow(PrintA4UiState())
     val uiState: StateFlow<PrintA4UiState> = _uiState.asStateFlow()
@@ -63,6 +60,8 @@ class PrintA4ViewModel(
     private fun loadInitialData() {
         viewModelScope.launch {
             val allProjects = withContext(Dispatchers.IO) { dao.observeAll().first() }
+            val projectsById = allProjects.associateBy { it.id }
+
             val (lineMap, originalMap) = withContext(Dispatchers.IO) {
                 val lines = HashMap<Long, Bitmap>(allProjects.size)
                 val originals = HashMap<Long, Bitmap>(allProjects.size)
@@ -76,40 +75,65 @@ class PrintA4ViewModel(
                 }
                 lines to originals
             }
-            val initialProject = allProjects.firstOrNull { it.id == initialProjectId } ?: allProjects.firstOrNull()
-            val initialItems = if (initialProject != null) {
-                listOf(
-                    PrintSheetItem(
-                        uid = nextUid++,
-                        projectId = initialProject.id,
-                        title = initialProject.title,
-                        aspectRatio = initialProject.aspectRatio,
-                        xCm = A4Spec.SAFE_MARGIN_CM,
-                        yCm = A4Spec.SAFE_MARGIN_CM,
-                        widthCm = initialProject.widthCm.coerceIn(A4Spec.MIN_ITEM_WIDTH_CM, A4Spec.MAX_ITEM_WIDTH_CM),
-                        rotationDeg = 0,
-                        isMirrored = initialProject.isMirrored,
-                    ),
-                )
-            } else {
-                emptyList()
+
+            val savedDraft = withContext(Dispatchers.IO) { draftStore.loadDraft(projectsById) }
+            nextUid = (savedDraft.maxOfOrNull { it.uid } ?: 0L) + 1L
+
+            var mergedItems = savedDraft
+            var initialSelectedUid = savedDraft.firstOrNull()?.uid
+            var hintMessage: String? = null
+
+            if (initialProjectId > 0L) {
+                val existing = savedDraft.firstOrNull { it.projectId == initialProjectId }
+                if (existing != null) {
+                    initialSelectedUid = existing.uid
+                } else {
+                    val project = projectsById[initialProjectId]
+                    if (project != null) {
+                        val added = buildNewSheetItem(project, savedDraft.size)
+                        mergedItems = savedDraft + added
+                        initialSelectedUid = added.uid
+                        draftStore.saveDraft(mergedItems)
+                        if (savedDraft.isNotEmpty()) {
+                            hintMessage = "\"${project.title}\" ditambahkan ke draft kertas A4"
+                        }
+                    }
+                }
             }
 
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     availableProjects = allProjects,
-                    sheetItems = initialItems,
-                    selectedUid = initialItems.firstOrNull()?.uid,
+                    sheetItems = mergedItems,
+                    selectedUid = initialSelectedUid,
                     lineBitmaps = lineMap,
                     originalBitmaps = originalMap,
+                    statusMessage = hintMessage,
                 )
             }
         }
     }
 
-    fun setContentMode(mode: PrintContentMode) {
-        _uiState.update { it.copy(contentMode = mode) }
+    private fun buildNewSheetItem(project: ProjectEntity, existingCount: Int): PrintSheetItem {
+        val offset = ((existingCount % 4) * 1.4f)
+        val maxDefaultWidth = if (existingCount == 0) A4Spec.MAX_ITEM_WIDTH_CM else 10.0f
+        val width = project.widthCm.coerceIn(A4Spec.MIN_ITEM_WIDTH_CM, maxDefaultWidth)
+        val safeAspect = project.aspectRatio.coerceAtLeast(0.1f)
+        val maxX = (A4Spec.MAX_X_CM - width).coerceAtLeast(A4Spec.SAFE_MARGIN_CM)
+        val maxY = (A4Spec.MAX_Y_CM - width / safeAspect).coerceAtLeast(A4Spec.SAFE_MARGIN_CM)
+        return PrintSheetItem(
+            uid = nextUid++,
+            projectId = project.id,
+            title = project.title,
+            aspectRatio = project.aspectRatio,
+            xCm = (A4Spec.SAFE_MARGIN_CM + offset).coerceAtMost(maxX),
+            yCm = (A4Spec.SAFE_MARGIN_CM + offset * 1.5f).coerceAtMost(maxY),
+            widthCm = width,
+            rotationDeg = 0,
+            isMirrored = project.isMirrored,
+            contentMode = PrintContentMode.LINE,
+        )
     }
 
     fun selectItem(uid: Long) {
@@ -118,29 +142,20 @@ class PrintA4ViewModel(
 
     fun addMotif(project: ProjectEntity) {
         val current = _uiState.value
-        val offset = ((current.sheetItems.size % 4) * 1.4f)
-        val width = project.widthCm.coerceIn(A4Spec.MIN_ITEM_WIDTH_CM, 10.0f)
-        val newItem = PrintSheetItem(
-            uid = nextUid++,
-            projectId = project.id,
-            title = project.title,
-            aspectRatio = project.aspectRatio,
-            xCm = (A4Spec.SAFE_MARGIN_CM + offset).coerceAtMost((A4Spec.MAX_X_CM - width).coerceAtLeast(A4Spec.SAFE_MARGIN_CM)),
-            yCm = (A4Spec.SAFE_MARGIN_CM + offset * 1.5f).coerceAtMost((A4Spec.MAX_Y_CM - width / project.aspectRatio.coerceAtLeast(0.1f)).coerceAtLeast(A4Spec.SAFE_MARGIN_CM)),
-            widthCm = width,
-            rotationDeg = 0,
-            isMirrored = project.isMirrored,
-        )
+        val newItem = buildNewSheetItem(project, current.sheetItems.size)
+        val updated = current.sheetItems + newItem
+        draftStore.saveDraft(updated)
         _uiState.update {
             it.copy(
-                sheetItems = it.sheetItems + newItem,
+                sheetItems = updated,
                 selectedUid = newItem.uid,
-                statusMessage = "\"${project.title}\" ditambahkan ke kertas A4",
+                statusMessage = "\"${project.title}\" ditambahkan ke draft A4",
             )
         }
     }
 
     fun moveItem(uid: Long, deltaXCm: Float, deltaYCm: Float) {
+        var updatedList: List<PrintSheetItem>? = null
         _uiState.update { state ->
             val updated = state.sheetItems.map { item ->
                 if (item.uid != uid) {
@@ -154,8 +169,14 @@ class PrintA4ViewModel(
                     )
                 }
             }
+            updatedList = updated
             state.copy(sheetItems = updated, selectedUid = uid)
         }
+        updatedList?.let { draftStore.saveDraft(it) }
+    }
+
+    fun setSelectedContentMode(mode: PrintContentMode) {
+        updateSelectedItem { it.copy(contentMode = mode) }
     }
 
     fun stepSelectedWidthCm(delta: Float) {
@@ -177,11 +198,8 @@ class PrintA4ViewModel(
     fun removeSelected() {
         val current = _uiState.value
         val uid = current.selectedUid ?: return
-        if (current.sheetItems.size <= 1) {
-            _uiState.update { it.copy(statusMessage = "Minimal harus ada 1 motif di kertas A4") }
-            return
-        }
         val remaining = current.sheetItems.filterNot { it.uid == uid }
+        draftStore.saveDraft(remaining)
         _uiState.update {
             it.copy(
                 sheetItems = remaining,
@@ -190,10 +208,23 @@ class PrintA4ViewModel(
         }
     }
 
+    fun clearSheet() {
+        draftStore.clearDraft()
+        _uiState.update {
+            it.copy(
+                sheetItems = emptyList(),
+                selectedUid = null,
+                statusMessage = "Draft kertas A4 dikosongkan",
+            )
+        }
+    }
+
     fun autoPack() {
+        val packed = A4ShelfPacker.pack(_uiState.value.sheetItems)
+        draftStore.saveDraft(packed)
         _uiState.update { state ->
             state.copy(
-                sheetItems = A4ShelfPacker.pack(state.sheetItems),
+                sheetItems = packed,
                 statusMessage = "Motif disusun rapi otomatis di kertas A4",
             )
         }
@@ -204,32 +235,29 @@ class PrintA4ViewModel(
     }
 
     fun printDirect(activity: Activity) {
-        val state = _uiState.value
-        val items = state.sheetItems
+        val items = _uiState.value.sheetItems
         if (items.isEmpty()) return
-        val mode = state.contentMode
-        val isColor = mode == PrintContentMode.ORIGINAL
-        val jobName = if (isColor) "PolaUti_A4_Warna" else "PolaUti_A4_Garis"
+        val hasAnyColor = items.any { it.contentMode == PrintContentMode.ORIGINAL }
+        val jobName = if (hasAnyColor) "PolaUti_A4_Campur" else "PolaUti_A4_Garis"
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
             val pdfBytes = withContext(Dispatchers.Default) {
-                A4PdfGenerator.generate(items) { id -> loadBitmapForMode(id, mode) }
+                A4PdfGenerator.generate(items) { item -> loadBitmapForItem(item) }
             }
             _uiState.update { it.copy(isExporting = false) }
-            A4PrintController.printDirect(activity, jobName, pdfBytes, colorPrint = isColor)
+            A4PrintController.printDirect(activity, jobName, pdfBytes, colorPrint = hasAnyColor)
         }
     }
 
     fun savePdf() {
-        val state = _uiState.value
-        val items = state.sheetItems
+        val items = _uiState.value.sheetItems
         if (items.isEmpty()) return
-        val mode = state.contentMode
-        val suffix = if (mode == PrintContentMode.ORIGINAL) "Warna" else "Garis"
+        val hasAnyColor = items.any { it.contentMode == PrintContentMode.ORIGINAL }
+        val suffix = if (hasAnyColor) "Campur" else "Garis"
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
             val result = withContext(Dispatchers.IO) {
-                val pdfBytes = A4PdfGenerator.generate(items) { id -> loadBitmapForMode(id, mode) }
+                val pdfBytes = A4PdfGenerator.generate(items) { item -> loadBitmapForItem(item) }
                 val fileName = "PolaUti_A4_${suffix}_${System.currentTimeMillis() / 1000}.pdf"
                 A4PrintController.savePdfToDownloads(app, fileName, pdfBytes)
             }
@@ -245,23 +273,25 @@ class PrintA4ViewModel(
         }
     }
 
-    private fun loadBitmapForMode(projectId: Long, mode: PrintContentMode): Bitmap? {
-        return if (mode == PrintContentMode.ORIGINAL) {
-            fileStore.loadOriginalCrop(projectId) ?: fileStore.loadLinePreview(projectId)
+    private fun loadBitmapForItem(item: PrintSheetItem): Bitmap? {
+        return if (item.contentMode == PrintContentMode.ORIGINAL) {
+            fileStore.loadOriginalCrop(item.projectId) ?: fileStore.loadLinePreview(item.projectId)
         } else {
-            fileStore.loadLinePreview(projectId) ?: fileStore.loadOriginalCrop(projectId)
+            fileStore.loadLinePreview(item.projectId) ?: fileStore.loadOriginalCrop(item.projectId)
         }
     }
 
     private fun updateSelectedItem(transform: (PrintSheetItem) -> PrintSheetItem) {
         val uid = _uiState.value.selectedUid ?: return
+        var updatedList: List<PrintSheetItem>? = null
         _uiState.update { state ->
-            state.copy(
-                sheetItems = state.sheetItems.map { item ->
-                    if (item.uid == uid) transform(item) else item
-                },
-            )
+            val updated = state.sheetItems.map { item ->
+                if (item.uid == uid) transform(item) else item
+            }
+            updatedList = updated
+            state.copy(sheetItems = updated)
         }
+        updatedList?.let { draftStore.saveDraft(it) }
     }
 
     companion object {

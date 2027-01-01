@@ -43,12 +43,14 @@ import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,10 +58,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +102,7 @@ fun PrintA4Screen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.statusMessage) {
         if (state.statusMessage != null) {
@@ -137,31 +143,49 @@ fun PrintA4Screen(
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "Cetak Kertas A4 (Multi-Motif)",
+                            text = "Draft Cetak Kertas A4",
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
                             color = PolaUtiColors.InkPrimary,
                         )
                         Text(
-                            text = "Geser motif di atas kertas — ukuran cm tetap asli 100%",
-                            fontSize = 13.sp,
+                            text = "Tersimpan otomatis — bisa ditambah motif lain kapan saja",
+                            fontSize = 12.sp,
                             color = PolaUtiColors.InkSecondary,
                         )
                     }
 
-                    OutlinedButton(
-                        onClick = viewModel::autoPack,
-                        modifier = Modifier.height(48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(2.dp, PolaUtiColors.BotanicalGreen),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = PolaUtiColors.BotanicalGreenSoft,
-                            contentColor = PolaUtiColors.BotanicalGreenDark,
-                        ),
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Susun Rapi", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { showClearConfirm = true },
+                            enabled = state.sheetItems.isNotEmpty(),
+                            modifier = Modifier.height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.5.dp, PolaUtiColors.DangerBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = PolaUtiColors.DangerBg,
+                                contentColor = PolaUtiColors.DangerInk,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Kosongkan", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = viewModel::autoPack,
+                            enabled = state.sheetItems.isNotEmpty(),
+                            modifier = Modifier.height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(2.dp, PolaUtiColors.BotanicalGreen),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = PolaUtiColors.BotanicalGreenSoft,
+                                contentColor = PolaUtiColors.BotanicalGreenDark,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Susun Rapi", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -194,7 +218,8 @@ fun PrintA4Screen(
                             A4InteractiveSheet(
                                 items = state.sheetItems,
                                 selectedUid = state.selectedUid,
-                                bitmaps = state.activeBitmaps,
+                                lineBitmaps = state.lineBitmaps,
+                                originalBitmaps = state.originalBitmaps,
                                 onSelect = viewModel::selectItem,
                                 onMove = viewModel::moveItem,
                             )
@@ -204,12 +229,11 @@ fun PrintA4Screen(
                     val controlPane: @Composable (Modifier) -> Unit = { panelMod ->
                         PrintControlsPanel(
                             availableProjects = state.availableProjects,
-                            bitmaps = state.activeBitmaps,
-                            contentMode = state.contentMode,
+                            thumbnailBitmaps = state.lineBitmaps,
                             selectedItem = state.selectedItem,
                             totalCount = state.sheetItems.size,
                             isExporting = state.isExporting,
-                            onSelectContentMode = viewModel::setContentMode,
+                            onSelectItemContentMode = viewModel::setSelectedContentMode,
                             onAddMotif = viewModel::addMotif,
                             onRemoveSelected = viewModel::removeSelected,
                             onDecreaseCm = { viewModel.stepSelectedWidthCm(-0.5f) },
@@ -262,6 +286,32 @@ fun PrintA4Screen(
                 )
             }
         }
+        if (showClearConfirm) {
+            AlertDialog(
+                onDismissRequest = { showClearConfirm = false },
+                title = { Text("Kosongkan draft kertas A4?", fontWeight = FontWeight.Bold) },
+                text = { Text("Semua motif yang sedang disusun di kertas A4 akan dihapus dari draft.") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.clearSheet()
+                            showClearConfirm = false
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PolaUtiColors.DangerInk,
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Text("Ya, Kosongkan", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClearConfirm = false }) {
+                        Text("Batal", fontWeight = FontWeight.Bold)
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -269,7 +319,8 @@ fun PrintA4Screen(
 private fun A4InteractiveSheet(
     items: List<PrintSheetItem>,
     selectedUid: Long?,
-    bitmaps: Map<Long, Bitmap>,
+    lineBitmaps: Map<Long, Bitmap>,
+    originalBitmaps: Map<Long, Bitmap>,
     onSelect: (Long) -> Unit,
     onMove: (Long, Float, Float) -> Unit,
 ) {
@@ -322,9 +373,27 @@ private fun A4InteractiveSheet(
                     color = PolaUtiColors.InkSecondary,
                 )
 
+                if (items.isEmpty()) {
+                    Text(
+                        text = "Draft kertas A4 masih kosong.\nKetuk motif di sebelah kanan untuk menambahkan.",
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PolaUtiColors.InkSecondary,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
+
                 // Draggable motifs layer
                 items.forEach { item ->
-                    val bmp = bitmaps[item.projectId]
+                    val bmp = if (item.contentMode == PrintContentMode.ORIGINAL) {
+                        originalBitmaps[item.projectId] ?: lineBitmaps[item.projectId]
+                    } else {
+                        lineBitmaps[item.projectId] ?: originalBitmaps[item.projectId]
+                    }
                     val imgBmp = remember(bmp) { bmp?.asImageBitmap() }
                     val isSelected = item.uid == selectedUid
                     val placedWpx = item.placedWidthCm * pxPerCm
@@ -390,7 +459,11 @@ private fun A4InteractiveSheet(
                             border = BorderStroke(0.8.dp, PolaUtiColors.BorderWarm),
                         ) {
                             Text(
-                                text = formatCm(item.widthCm),
+                                text = if (item.contentMode == PrintContentMode.ORIGINAL) {
+                                    "${formatCm(item.widthCm)} · Foto"
+                                } else {
+                                    formatCm(item.widthCm)
+                                },
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
@@ -434,12 +507,11 @@ private fun A4InteractiveSheet(
 @Composable
 private fun PrintControlsPanel(
     availableProjects: List<ProjectEntity>,
-    bitmaps: Map<Long, Bitmap>,
-    contentMode: PrintContentMode,
+    thumbnailBitmaps: Map<Long, Bitmap>,
     selectedItem: PrintSheetItem?,
     totalCount: Int,
     isExporting: Boolean,
-    onSelectContentMode: (PrintContentMode) -> Unit,
+    onSelectItemContentMode: (PrintContentMode) -> Unit,
     onAddMotif: (ProjectEntity) -> Unit,
     onRemoveSelected: () -> Unit,
     onDecreaseCm: () -> Unit,
@@ -470,35 +542,7 @@ private fun PrintControlsPanel(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Jenis Cetakan",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = PolaUtiColors.InkPrimary,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PrintModeChoiceButton(
-                            label = "Garis Pola",
-                            selected = contentMode == PrintContentMode.LINE,
-                            onClick = { onSelectContentMode(PrintContentMode.LINE) },
-                            icon = { Icon(Icons.Rounded.Draw, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        PrintModeChoiceButton(
-                            label = "Foto Asli",
-                            selected = contentMode == PrintContentMode.ORIGINAL,
-                            onClick = { onSelectContentMode(PrintContentMode.ORIGINAL) },
-                            icon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Tambah Motif Lain ke Kertas Ini",
+                        text = "Tambah Motif ke Draft Kertas Ini",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = PolaUtiColors.InkPrimary,
@@ -510,7 +554,7 @@ private fun PrintControlsPanel(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         availableProjects.forEach { project ->
-                            val bmp = bitmaps[project.id]
+                            val bmp = thumbnailBitmaps[project.id]
                             val img = remember(bmp) { bmp?.asImageBitmap() }
                             Surface(
                                 onClick = { onAddMotif(project) },
@@ -607,6 +651,34 @@ private fun PrintControlsPanel(
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Hapus", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "TAMPILAN MOTIF INI",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PolaUtiColors.InkSecondary,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    PrintModeChoiceButton(
+                                        label = "Garis Pola",
+                                        selected = selectedItem.contentMode == PrintContentMode.LINE,
+                                        onClick = { onSelectItemContentMode(PrintContentMode.LINE) },
+                                        icon = { Icon(Icons.Rounded.Draw, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    PrintModeChoiceButton(
+                                        label = "Foto Asli",
+                                        selected = selectedItem.contentMode == PrintContentMode.ORIGINAL,
+                                        onClick = { onSelectItemContentMode(PrintContentMode.ORIGINAL) },
+                                        icon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        modifier = Modifier.weight(1f),
+                                    )
                                 }
                             }
 

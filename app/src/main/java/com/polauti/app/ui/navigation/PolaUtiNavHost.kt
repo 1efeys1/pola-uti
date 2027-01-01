@@ -44,6 +44,7 @@ fun PolaUtiNavHost() {
                 viewModel = vm,
                 onAddNew = { navController.navigate(Routes.IMPORT) },
                 onOpenProject = { id -> navController.navigate(Routes.project(id)) },
+                onOpenPrintDraft = { navController.navigate(Routes.print(0L)) },
             )
         }
 

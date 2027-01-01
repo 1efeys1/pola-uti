@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -24,7 +25,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class PatternViewMode { LINE, BLEND, PHOTO }
-enum class CanvasTool { MOVE, ERASE }
+enum class CanvasTool { DRAW, ERASE, MOVE }
+
+enum class PenBrushSize(val label: String, val screenDiameterDp: Float) {
+    THIN("Tipis", 3.5f),
+    MEDIUM("Sedang", 6.5f),
+    THICK("Tebal", 11f),
+}
 
 enum class EraserBrushSize(val label: String, val screenDiameterDp: Float) {
     SMALL("Kecil", 22f),
@@ -44,6 +51,7 @@ data class ProjectUiState(
     val viewMode: PatternViewMode = PatternViewMode.LINE,
     val isRefineOpen: Boolean = false,
     val canvasTool: CanvasTool = CanvasTool.MOVE,
+    val penSize: PenBrushSize = PenBrushSize.MEDIUM,
     val brushSize: EraserBrushSize = EraserBrushSize.MEDIUM,
     val showRotateBar: Boolean = false,
     val isLocked: Boolean = false,
@@ -72,21 +80,25 @@ class ProjectViewModel(
     private val undoSnapshots = ArrayDeque<Bitmap>()
 
     private var activeStrokeBackup: Bitmap? = null
-    private var lastEraseBitmapPt: Point2D? = null
+    private var activePath: Path? = null
+    private var activeStrokeIsDraw = false
+    private var activeStrokeMoved = false
+    private var lastStrokeBitmapPt: Point2D? = null
 
     private var dirtyLinePreview = false
     private var dirtyEraserMask = false
     private var eraserCleared = false
+    private var transparentInkDirty = false
     private var saveJob: Job? = null
     private var thicknessJob: Job? = null
 
-    private val erasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val dotErasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.FILL
     }
@@ -163,6 +175,9 @@ class ProjectViewModel(
     )
 
     fun setViewMode(mode: PatternViewMode) {
+        if (mode == PatternViewMode.BLEND && transparentInkDirty) {
+            rebuildCompositedLines(includeTransparentInk = true)
+        }
         _uiState.update { it.copy(viewMode = mode) }
     }
 
@@ -176,7 +191,7 @@ class ProjectViewModel(
                 } else {
                     state.viewMode
                 },
-                canvasTool = if (nextOpen) CanvasTool.ERASE else CanvasTool.MOVE,
+                canvasTool = if (nextOpen) CanvasTool.DRAW else CanvasTool.MOVE,
                 showRotateBar = if (nextOpen) false else state.showRotateBar,
             )
         }
@@ -188,7 +203,20 @@ class ProjectViewModel(
     }
 
     fun setCanvasTool(tool: CanvasTool) {
-        _uiState.update { it.copy(canvasTool = tool) }
+        _uiState.update { state ->
+            state.copy(
+                canvasTool = tool,
+                viewMode = if ((tool == CanvasTool.DRAW || tool == CanvasTool.ERASE) && state.viewMode == PatternViewMode.PHOTO) {
+                    PatternViewMode.LINE
+                } else {
+                    state.viewMode
+                },
+            )
+        }
+    }
+
+    fun setPenSize(size: PenBrushSize) {
+        _uiState.update { it.copy(penSize = size) }
     }
 
     fun setBrushSize(size: EraserBrushSize) {
@@ -313,50 +341,91 @@ class ProjectViewModel(
         }
     }
 
-    fun beginEraseStroke(bitmapPt: Point2D, brushRadiusBitmapPx: Float) {
+    fun beginManualStroke(
+        bitmapPt: Point2D,
+        brushRadiusBitmapPx: Float,
+        isDrawInk: Boolean,
+    ) {
         val mask = eraserMask ?: return
         val canvas = eraserCanvas ?: return
+        val strokeColor = if (isDrawInk) INK_DRAW_COLOR else Color.WHITE
         activeStrokeBackup = mask.copy(Bitmap.Config.ARGB_8888, true)
-        dotErasePaint.color = Color.WHITE
-        canvas.drawCircle(bitmapPt.x, bitmapPt.y, brushRadiusBitmapPx.coerceAtLeast(1.5f), dotErasePaint)
-        lastEraseBitmapPt = bitmapPt
-        rebuildCompositedLines()
+        activeStrokeIsDraw = isDrawInk
+        activeStrokeMoved = false
+        activePath = Path().apply { moveTo(bitmapPt.x, bitmapPt.y) }
+        dotPaint.color = strokeColor
+        canvas.drawCircle(bitmapPt.x, bitmapPt.y, brushRadiusBitmapPx.coerceAtLeast(1.2f), dotPaint)
+        lastStrokeBitmapPt = bitmapPt
+        rebuildCompositedLines(includeTransparentInk = _uiState.value.viewMode == PatternViewMode.BLEND)
     }
 
-    fun continueEraseStroke(bitmapPt: Point2D, brushRadiusBitmapPx: Float) {
-        val canvas = eraserCanvas ?: return
-        val prev = lastEraseBitmapPt ?: bitmapPt
-        erasePaint.strokeWidth = (brushRadiusBitmapPx * 2f).coerceAtLeast(3f)
-        canvas.drawLine(prev.x, prev.y, bitmapPt.x, bitmapPt.y, erasePaint)
-        lastEraseBitmapPt = bitmapPt
-        rebuildCompositedLines()
+    fun continueManualStroke(
+        bitmapPt: Point2D,
+        brushRadiusBitmapPx: Float,
+        isDrawInk: Boolean,
+    ) {
+        val backup = activeStrokeBackup ?: return
+        val path = activePath ?: return
+        val prev = lastStrokeBitmapPt ?: bitmapPt
+        val midX = (prev.x + bitmapPt.x) * 0.5f
+        val midY = (prev.y + bitmapPt.y) * 0.5f
+        path.quadTo(prev.x, prev.y, midX, midY)
+        activeStrokeMoved = true
+        lastStrokeBitmapPt = bitmapPt
+
+        val restored = backup.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(restored)
+        val strokeColor = if (isDrawInk) INK_DRAW_COLOR else Color.WHITE
+        strokePaint.color = strokeColor
+        strokePaint.strokeWidth = (brushRadiusBitmapPx * 2f).coerceAtLeast(2.4f)
+        canvas.drawPath(path, strokePaint)
+        eraserMask?.recycle()
+        eraserMask = restored
+        eraserCanvas = canvas
+        rebuildCompositedLines(includeTransparentInk = _uiState.value.viewMode == PatternViewMode.BLEND)
     }
 
-    fun endEraseStroke() {
+    fun endManualStroke() {
         val backup = activeStrokeBackup
         if (backup != null) {
+            if (activeStrokeMoved) {
+                val path = activePath
+                val lastPt = lastStrokeBitmapPt
+                val canvas = eraserCanvas
+                if (path != null && lastPt != null && canvas != null) {
+                    path.lineTo(lastPt.x, lastPt.y)
+                    val color = if (activeStrokeIsDraw) INK_DRAW_COLOR else Color.WHITE
+                    strokePaint.color = color
+                    canvas.drawPath(path, strokePaint)
+                }
+            }
             undoSnapshots.addLast(backup)
             while (undoSnapshots.size > MAX_UNDO_STEPS) {
                 undoSnapshots.removeFirst().recycle()
             }
             activeStrokeBackup = null
-            lastEraseBitmapPt = null
+            activePath = null
+            activeStrokeMoved = false
+            lastStrokeBitmapPt = null
             dirtyEraserMask = true
             dirtyLinePreview = true
             eraserCleared = false
             _uiState.update { it.copy(canUndo = undoSnapshots.isNotEmpty()) }
+            rebuildCompositedLines(includeTransparentInk = true)
             scheduleSave()
         }
     }
 
-    // Rolls back a partial 1-finger erase dot when a second finger turns the gesture into pinch-zoom.
-    fun cancelEraseStroke() {
+    // Rolls back a partial 1-finger stroke when a second finger turns the gesture into pinch-zoom.
+    fun cancelManualStroke() {
         val backup = activeStrokeBackup ?: return
         eraserMask = backup
         eraserCanvas = Canvas(backup)
         activeStrokeBackup = null
-        lastEraseBitmapPt = null
-        rebuildCompositedLines()
+        activePath = null
+        activeStrokeMoved = false
+        lastStrokeBitmapPt = null
+        rebuildCompositedLines(includeTransparentInk = true)
     }
 
     fun undoErase() {
@@ -366,7 +435,7 @@ class ProjectViewModel(
         dirtyEraserMask = true
         dirtyLinePreview = true
         _uiState.update { it.copy(canUndo = undoSnapshots.isNotEmpty()) }
-        rebuildCompositedLines()
+        rebuildCompositedLines(includeTransparentInk = true)
         scheduleSave()
     }
 
@@ -389,19 +458,25 @@ class ProjectViewModel(
                 rawRenderedLines = withContext(Dispatchers.Default) {
                     BitmapCodec.rawImageToBitmap(converter.renderLines(ink, 3))
                 }
-                rebuildCompositedLines()
+                rebuildCompositedLines(includeTransparentInk = true)
                 scheduleSave(immediate = true)
             }
         } else {
-            rebuildCompositedLines()
+            rebuildCompositedLines(includeTransparentInk = true)
             scheduleSave(immediate = true)
         }
     }
 
-    private fun rebuildCompositedLines() {
+    private fun rebuildCompositedLines(includeTransparentInk: Boolean = true) {
         val raw = rawRenderedLines ?: return
         val composited = BitmapCodec.compositeLineWithEraser(raw, eraserMask)
-        val transparent = BitmapCodec.toTransparentInkBitmap(composited)
+        val transparent = if (includeTransparentInk) {
+            transparentInkDirty = false
+            BitmapCodec.toTransparentInkBitmap(composited)
+        } else {
+            transparentInkDirty = true
+            _uiState.value.transparentInkBitmap
+        }
         _uiState.update {
             it.copy(
                 compositedLineBitmap = composited,
@@ -491,6 +566,7 @@ class ProjectViewModel(
 
     companion object {
         private const val MAX_UNDO_STEPS = 15
+        private const val INK_DRAW_COLOR = 0xFF141414.toInt()
 
         fun factory(application: Application, projectId: Long): ViewModelProvider.Factory {
             return object : ViewModelProvider.Factory {

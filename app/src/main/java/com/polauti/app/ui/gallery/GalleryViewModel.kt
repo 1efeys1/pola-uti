@@ -36,6 +36,7 @@ data class GalleryUiState(
     val filter: GalleryFilter = GalleryFilter.ALL,
     val showCalibrationDialog: Boolean = false,
     val pxPerCm: Float = 60f,
+    val draftCount: Int = 0,
     val updateBanner: UpdateBannerState? = null,
 )
 
@@ -44,6 +45,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val dao = app.database.projectDao()
     private val fileStore = app.fileStore
     private val rulerStore = app.rulerStore
+    private val draftStore = app.a4DraftStore
 
     private val _filter = MutableStateFlow(GalleryFilter.ALL)
     private val _showCalibration = MutableStateFlow(false)
@@ -57,8 +59,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _filter,
         _showCalibration,
         rulerStore.pxPerCm,
+        draftStore.draftCount,
         _updateBanner,
-    ) { all, filter, showCalib, pxPerCm, banner ->
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val all = values[0] as List<ProjectEntity>
+        val filter = values[1] as GalleryFilter
+        val showCalib = values[2] as Boolean
+        val pxPerCm = values[3] as Float
+        val draftCount = values[4] as Int
+        val banner = values[5] as UpdateBannerState?
         val filtered = when (filter) {
             GalleryFilter.ALL -> all
             GalleryFilter.FAVORITE -> all.filter { it.isFavorite }
@@ -72,12 +82,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             filter = filter,
             showCalibrationDialog = showCalib,
             pxPerCm = pxPerCm,
+            draftCount = draftCount,
             updateBanner = banner,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = GalleryUiState(pxPerCm = rulerStore.pxPerCm.value),
+        initialValue = GalleryUiState(
+            pxPerCm = rulerStore.pxPerCm.value,
+            draftCount = draftStore.draftCount.value,
+        ),
     )
 
     val defaultPxPerCm: Float get() = rulerStore.defaultPxPerCm

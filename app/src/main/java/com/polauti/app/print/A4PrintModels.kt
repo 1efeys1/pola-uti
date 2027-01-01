@@ -28,6 +28,7 @@ data class PrintSheetItem(
     val widthCm: Float,
     val rotationDeg: Int = 0,
     val isMirrored: Boolean = false,
+    val contentMode: PrintContentMode = PrintContentMode.LINE,
 ) {
     private val safeAspect: Float get() = aspectRatio.coerceAtLeast(0.1f)
     val unrotatedHeightCm: Float get() = widthCm / safeAspect
