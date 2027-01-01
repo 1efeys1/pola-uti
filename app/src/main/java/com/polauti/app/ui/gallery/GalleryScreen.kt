@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -131,14 +134,17 @@ fun GalleryScreen(
                             color = PolaUtiColors.InkPrimary,
                         )
                         Text(
-                            text = "Koleksi pola & panduan jiplak",
+                            text = "Koleksi pola & panduan jiplak · v${state.currentVersion}",
                             fontSize = 13.sp,
                             color = PolaUtiColors.InkSecondary,
                         )
                     }
                 }
 
+                Spacer(Modifier.width(12.dp))
+
                 Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -301,8 +307,9 @@ fun GalleryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -322,11 +329,28 @@ fun GalleryScreen(
                     onClick = { viewModel.setFilter(GalleryFilter.DONE) },
                 )
             }
-            Text(
-                text = "Ketuk kartu pola untuk membuka & menjiplak",
-                fontSize = 13.sp,
-                color = PolaUtiColors.InkSecondary,
-            )
+            OutlinedButton(
+                onClick = viewModel::openAndCheckVersion,
+                modifier = Modifier.height(48.dp),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.5.dp, PolaUtiColors.BorderStrong),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = PolaUtiColors.CardWhite,
+                    contentColor = PolaUtiColors.InkPrimary,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdateAlt,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Cek Versi (v${state.currentVersion})",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
 
         if (state.projects.isEmpty()) {
@@ -411,6 +435,18 @@ fun GalleryScreen(
             defaultPxPerCm = viewModel.defaultPxPerCm,
             onDismiss = viewModel::closeCalibration,
             onSave = viewModel::saveCalibration,
+        )
+    }
+
+    if (state.versionCheckDialog != ManualVersionCheckUi.Hidden) {
+        VersionCheckDialog(
+            currentVersion = state.currentVersion,
+            dialogState = state.versionCheckDialog,
+            bannerState = state.updateBanner,
+            onCheckAgain = viewModel::openAndCheckVersion,
+            onStartDownload = viewModel::startUpdateDownload,
+            onOpenInBrowser = viewModel::openReleaseBrowserFallback,
+            onDismiss = viewModel::dismissVersionCheckDialog,
         )
     }
 

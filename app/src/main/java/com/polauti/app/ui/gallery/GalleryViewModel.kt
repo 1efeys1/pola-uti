@@ -9,6 +9,7 @@ import com.polauti.app.data.ProjectEntity
 import com.polauti.app.updater.ApkUpdateInstaller
 import com.polauti.app.updater.AvailableUpdate
 import com.polauti.app.updater.GithubReleaseChecker
+import com.polauti.app.updater.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -28,6 +29,14 @@ data class UpdateBannerState(
     val statusHint: String? = null,
 )
 
+sealed interface ManualVersionCheckUi {
+    data object Hidden : ManualVersionCheckUi
+    data object Checking : ManualVersionCheckUi
+    data class UpToDate(val latestTag: String) : ManualVersionCheckUi
+    data class UpdateFound(val update: AvailableUpdate) : ManualVersionCheckUi
+    data class Failed(val reason: String) : ManualVersionCheckUi
+}
+
 data class GalleryUiState(
     val projects: List<ProjectEntity> = emptyList(),
     val allCount: Int = 0,
@@ -37,7 +46,9 @@ data class GalleryUiState(
     val showCalibrationDialog: Boolean = false,
     val pxPerCm: Float = 60f,
     val draftCount: Int = 0,
+    val currentVersion: String = BuildConfig.VERSION_NAME,
     val updateBanner: UpdateBannerState? = null,
+    val versionCheckDialog: ManualVersionCheckUi = ManualVersionCheckUi.Hidden,
 )
 
 class GalleryViewModel(application: Application) : AndroidViewModel(application) {
@@ -50,6 +61,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _filter = MutableStateFlow(GalleryFilter.ALL)
     private val _showCalibration = MutableStateFlow(false)
     private val _updateBanner = MutableStateFlow<UpdateBannerState?>(null)
+    private val _versionCheckDialog = MutableStateFlow<ManualVersionCheckUi>(ManualVersionCheckUi.Hidden)
 
     private var pendingInstallFile: File? = null
     private var checkedUpdateOnce = false
@@ -61,6 +73,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         rulerStore.pxPerCm,
         draftStore.draftCount,
         _updateBanner,
+        _versionCheckDialog,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val all = values[0] as List<ProjectEntity>
@@ -69,6 +82,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val pxPerCm = values[3] as Float
         val draftCount = values[4] as Int
         val banner = values[5] as UpdateBannerState?
+        val dialog = values[6] as ManualVersionCheckUi
         val filtered = when (filter) {
             GalleryFilter.ALL -> all
             GalleryFilter.FAVORITE -> all.filter { it.isFavorite }
@@ -83,7 +97,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             showCalibrationDialog = showCalib,
             pxPerCm = pxPerCm,
             draftCount = draftCount,
+            currentVersion = BuildConfig.VERSION_NAME,
             updateBanner = banner,
+            versionCheckDialog = dialog,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -91,6 +107,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         initialValue = GalleryUiState(
             pxPerCm = rulerStore.pxPerCm.value,
             draftCount = draftStore.draftCount.value,
+            currentVersion = BuildConfig.VERSION_NAME,
         ),
     )
 
@@ -107,6 +124,48 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             val found = GithubReleaseChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
             if (found != null) {
                 _updateBanner.value = UpdateBannerState(update = found)
+            }
+        }
+    }
+
+    fun openAndCheckVersion() {
+        _versionCheckDialog.value = ManualVersionCheckUi.Checking
+        viewModelScope.launch {
+            when (val result = GithubReleaseChecker.checkLatestReleaseDetailed(BuildConfig.VERSION_NAME)) {
+                is UpdateCheckResult.UpToDate -> {
+                    _versionCheckDialog.value = ManualVersionCheckUi.UpToDate(result.latestTag)
+                }
+
+                is UpdateCheckResult.UpdateAvailable -> {
+                    if (_updateBanner.value?.isDownloading != true) {
+                        _updateBanner.value = UpdateBannerState(update = result.update)
+                    }
+                    _versionCheckDialog.value = ManualVersionCheckUi.UpdateFound(result.update)
+                }
+
+                is UpdateCheckResult.Error -> {
+                    _versionCheckDialog.value = ManualVersionCheckUi.Failed(result.message)
+                }
+            }
+        }
+    }
+
+    fun dismissVersionCheckDialog() {
+        _versionCheckDialog.value = ManualVersionCheckUi.Hidden
+    }
+
+    fun openReleaseBrowserFallback(url: String = GithubReleaseChecker.LATEST_WEB_RELEASE_URL) {
+        val result = ApkUpdateInstaller.openReleaseInBrowser(app, url)
+        if (result.isFailure) {
+            _updateBanner.update {
+                it?.copy(
+                    statusHint = "Tidak dapat membuka browser di perangkat ini.",
+                )
+            }
+            if (_versionCheckDialog.value is ManualVersionCheckUi.Failed) {
+                _versionCheckDialog.value = ManualVersionCheckUi.Failed(
+                    "Tidak dapat membuka browser di perangkat ini. Buka manual: $url",
+                )
             }
         }
     }
@@ -129,24 +188,40 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             result.onSuccess { apkFile ->
                 if (ApkUpdateInstaller.canInstallPackages(app)) {
                     _updateBanner.update { it?.copy(isDownloading = false, progressPercent = 100) }
-                    ApkUpdateInstaller.launchInstaller(app, apkFile)
+                    val launchResult = ApkUpdateInstaller.launchInstaller(app, apkFile)
+                    if (launchResult.isFailure) {
+                        _updateBanner.update {
+                            it?.copy(
+                                statusHint = "Tidak dapat membuka pemasang APK. Coba tombol Unduh lewat Browser.",
+                            )
+                        }
+                    }
                 } else {
                     pendingInstallFile = apkFile
+                    val settingsResult = ApkUpdateInstaller.launchInstallPermissionSettings(app)
                     _updateBanner.update {
                         it?.copy(
                             isDownloading = false,
                             progressPercent = 100,
-                            statusHint = "Aktifkan izin \"Instal aplikasi tidak dikenal\", lalu kembali ke Pola Uti.",
+                            statusHint = if (settingsResult.isSuccess) {
+                                "Aktifkan izin \"Instal aplikasi tidak dikenal\", lalu kembali ke Pola Uti."
+                            } else {
+                                "Buka Pengaturan tablet lalu aktifkan izin \"Instal aplikasi tidak dikenal\" untuk Pola Uti."
+                            },
                         )
                     }
-                    ApkUpdateInstaller.launchInstallPermissionSettings(app)
                 }
-            }.onFailure {
+            }.onFailure { err ->
+                val detail = err.message?.takeIf { it.isNotBlank() }
                 _updateBanner.update {
                     it?.copy(
                         isDownloading = false,
                         progressPercent = 0,
-                        statusHint = "Unduhan gagal. Pastikan internet stabil lalu coba lagi.",
+                        statusHint = if (detail != null) {
+                            "Unduhan gagal: $detail"
+                        } else {
+                            "Unduhan gagal. Pastikan internet stabil lalu coba lagi."
+                        },
                     )
                 }
             }
@@ -157,8 +232,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val apk = pendingInstallFile ?: return
         if (apk.exists() && ApkUpdateInstaller.canInstallPackages(app)) {
             pendingInstallFile = null
-            _updateBanner.update { it?.copy(statusHint = null) }
-            ApkUpdateInstaller.launchInstaller(app, apk)
+            val launchResult = ApkUpdateInstaller.launchInstaller(app, apk)
+            _updateBanner.update {
+                it?.copy(
+                    statusHint = if (launchResult.isFailure) {
+                        "Tidak dapat membuka pemasang APK. Coba tombol Unduh lewat Browser."
+                    } else {
+                        null
+                    },
+                )
+            }
         }
     }
 
