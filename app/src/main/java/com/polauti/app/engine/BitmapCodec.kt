@@ -5,25 +5,116 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.net.Uri
+import android.os.Build
 import androidx.exifinterface.media.ExifInterface
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 object BitmapCodec {
-    fun loadBitmapFromUri(context: Context, uri: Uri, maxSide: Int = 1800): Bitmap? {
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        } ?: return null
+    fun copyUriToFile(context: Context, uri: Uri, destFile: File) {
+        destFile.parentFile?.mkdirs()
 
+        val copied = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val sourceFile = File(uri.path!!)
+            FileInputStream(sourceFile).use { input ->
+                FileOutputStream(destFile).use { output -> input.copyTo(output, bufferSize = 32 * 1024) }
+            }
+            true
+        } else {
+            val resolver = context.contentResolver
+            var ok = runCatching {
+                resolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output -> input.copyTo(output, bufferSize = 32 * 1024) }
+                    true
+                } ?: false
+            }.getOrDefault(false)
+
+            if (!ok) {
+                ok = runCatching {
+                    resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                        afd.createInputStream().use { input ->
+                            FileOutputStream(destFile).use { output -> input.copyTo(output, bufferSize = 32 * 1024) }
+                        }
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+            }
+
+            if (!ok) {
+                ok = resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    FileInputStream(pfd.fileDescriptor).use { input ->
+                        FileOutputStream(destFile).use { output -> input.copyTo(output, bufferSize = 32 * 1024) }
+                    }
+                    true
+                } ?: false
+            }
+            ok
+        }
+
+        if (!copied || !destFile.exists() || destFile.length() == 0L) {
+            throw IOException("Gagal membaca data foto dari sumber terpilih")
+        }
+    }
+
+    fun loadBitmapFromUri(context: Context, uri: Uri, maxSide: Int = 1600): Bitmap {
+        val stagingDir = File(context.cacheDir, "import_staging").apply { mkdirs() }
+        val stagedFile = File(stagingDir, "staged_${System.nanoTime()}.img")
+        try {
+            copyUriToFile(context, uri, stagedFile)
+            return decodeBitmapFromFile(stagedFile, maxSide = maxSide)
+        } finally {
+            stagedFile.delete()
+        }
+    }
+
+    fun decodeBitmapFromFile(file: File, maxSide: Int = 1600): Bitmap {
+        if (!file.exists() || file.length() == 0L) {
+            throw IOException("File foto tidak ditemukan atau kosong")
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val modern = runCatching {
+                val source = ImageDecoder.createSource(file)
+                val decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    // Hardware bitmaps disallow getPixels() during ONNX preprocessing.
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val largest = max(w, h)
+                    if (largest > maxSide) {
+                        val scale = maxSide.toFloat() / largest.toFloat()
+                        decoder.setTargetSize(
+                            max(1, (w * scale).roundToInt()),
+                            max(1, (h * scale).roundToInt()),
+                        )
+                    }
+                }
+                ensureArgb8888(decoded)
+            }
+            modern.getOrNull()?.let { return it }
+        }
+
+        return decodeWithBitmapFactory(file, maxSide = maxSide)
+    }
+
+    private fun decodeWithBitmapFactory(file: File, maxSide: Int): Bitmap {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
         val srcW = boundsOpts.outWidth
         val srcH = boundsOpts.outHeight
-        if (srcW <= 0 || srcH <= 0) return null
+        if (srcW <= 0 || srcH <= 0) {
+            throw IOException("Format gambar tidak didukung oleh perangkat")
+        }
 
         var sampleSize = 1
         while (max(srcW, srcH) / sampleSize > maxSide * 2) {
@@ -34,17 +125,14 @@ object BitmapCodec {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: return null
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+            ?: throw IOException("Gagal mendecode file foto")
 
         val orientation = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL,
-                )
-            } ?: ExifInterface.ORIENTATION_NORMAL
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
         val oriented = applyExifOrientation(decoded, orientation)
@@ -53,19 +141,30 @@ object BitmapCodec {
         }
 
         val largest = max(oriented.width, oriented.height)
-        if (largest <= maxSide) return oriented
-
-        val scale = maxSide.toFloat() / largest.toFloat()
-        val scaled = Bitmap.createScaledBitmap(
-            oriented,
-            max(1, (oriented.width * scale).roundToInt()),
-            max(1, (oriented.height * scale).roundToInt()),
-            true,
-        )
-        if (scaled !== oriented) {
-            oriented.recycle()
+        val scaled = if (largest <= maxSide) {
+            oriented
+        } else {
+            val scale = maxSide.toFloat() / largest.toFloat()
+            val out = Bitmap.createScaledBitmap(
+                oriented,
+                max(1, (oriented.width * scale).roundToInt()),
+                max(1, (oriented.height * scale).roundToInt()),
+                true,
+            )
+            if (out !== oriented) {
+                oriented.recycle()
+            }
+            out
         }
-        return scaled
+        return ensureArgb8888(scaled)
+    }
+
+    private fun ensureArgb8888(bitmap: Bitmap): Bitmap {
+        if (bitmap.config == Bitmap.Config.ARGB_8888) return bitmap
+        val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            ?: throw IOException("Gagal mengonversi format warna foto")
+        bitmap.recycle()
+        return copy
     }
 
     private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {

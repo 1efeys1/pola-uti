@@ -21,13 +21,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -196,6 +202,12 @@ fun ProjectScreen(
     val transparentInkImg = remember(state.transparentInkBitmap, state.lineRevision) {
         state.transparentInkBitmap?.asImageBitmap()
     }
+
+    val safeInsets = WindowInsets.safeDrawing.asPaddingValues()
+    val topSafeInset = safeInsets.calculateTopPadding()
+    val bottomSafeInset = safeInsets.calculateBottomPadding()
+    val topBarTotalOffset = topSafeInset + 56.dp
+    val bottomBarTotalOffset = bottomSafeInset + 68.dp
 
     // ZERO-SHIFT ROOT: fixed full-screen Box where every chrome control is a floating overlay.
     Box(
@@ -394,7 +406,10 @@ fun ProjectScreen(
 
         // Fixed cm rulers overlay (hidden while locked, zero layout shift on canvas)
         if (!state.isLocked) {
-            FixedCmRulers(pxPerCm = state.pxPerCm)
+            FixedCmRulers(
+                pxPerCm = state.pxPerCm,
+                topBarOffset = topBarTotalOffset,
+            )
         }
 
         // Quick recenter button shown only when pattern is moved away from center
@@ -404,7 +419,7 @@ fun ProjectScreen(
                 onClick = viewModel::recenter,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 92.dp, end = if (state.isRefineOpen) 298.dp else 14.dp)
+                    .padding(top = topBarTotalOffset + 36.dp, end = if (state.isRefineOpen) 298.dp else 14.dp)
                     .height(44.dp),
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(2.dp, PolaUtiColors.BorderStrong),
@@ -449,7 +464,7 @@ fun ProjectScreen(
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 90.dp),
+                        .padding(top = topBarTotalOffset + 34.dp),
                     shape = RoundedCornerShape(16.dp),
                     color = Color.White.copy(alpha = 0.96f),
                     border = BorderStroke(2.dp, PolaUtiColors.BorderWarm),
@@ -498,7 +513,7 @@ fun ProjectScreen(
                     onFinish = viewModel::finishRefine,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 56.dp, bottom = 68.dp),
+                        .padding(top = topBarTotalOffset, bottom = bottomBarTotalOffset),
                 )
             }
 
@@ -507,7 +522,7 @@ fun ProjectScreen(
                 Surface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 78.dp),
+                        .padding(bottom = bottomBarTotalOffset + 10.dp),
                     shape = RoundedCornerShape(16.dp),
                     color = Color.White.copy(alpha = 0.96f),
                     border = BorderStroke(2.dp, PolaUtiColors.BorderWarm),
@@ -585,6 +600,7 @@ fun ProjectScreen(
                 onUnlocked = viewModel::exitLockMode,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                     .padding(20.dp),
             )
         }
@@ -637,16 +653,16 @@ private fun ProjectTopBar(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(56.dp),
+        modifier = modifier.fillMaxWidth(),
         color = Color.White.copy(alpha = 0.96f),
         shadowElevation = 4.dp,
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .height(56.dp)
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -787,7 +803,6 @@ private fun ProjectTopBar(
             }
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(1.dp)
                     .background(PolaUtiColors.BorderWarm),
@@ -835,23 +850,22 @@ private fun ProjectBottomBar(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(68.dp),
+        modifier = modifier.fillMaxWidth(),
         color = Color.White.copy(alpha = 0.96f),
         shadowElevation = 6.dp,
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .height(1.dp)
                     .background(PolaUtiColors.BorderWarm),
             )
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    .height(68.dp)
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,

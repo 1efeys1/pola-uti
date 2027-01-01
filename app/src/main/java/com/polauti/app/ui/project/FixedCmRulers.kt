@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.polauti.app.ui.theme.PolaUtiColors
@@ -29,6 +30,7 @@ import kotlin.math.ceil
 @Composable
 fun FixedCmRulers(
     pxPerCm: Float,
+    topBarOffset: Dp = 56.dp,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -44,11 +46,11 @@ fun FixedCmRulers(
     val minorTick = Color(0xFFA3ACA6)
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Top ruler bar positioned right below floating top bar (56.dp)
+        // Top ruler bar positioned right below floating top bar
         Canvas(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(top = 56.dp, start = 28.dp)
+                .padding(top = topBarOffset, start = 28.dp)
                 .fillMaxWidth()
                 .height(28.dp)
                 .background(rulerBg),
@@ -88,11 +90,11 @@ fun FixedCmRulers(
             )
         }
 
-        // Left ruler bar starting right below corner badge (84.dp)
+        // Left ruler bar starting right below corner badge
         Canvas(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(top = 84.dp)
+                .padding(top = topBarOffset + 28.dp)
                 .width(28.dp)
                 .fillMaxHeight()
                 .background(rulerBg),
@@ -136,7 +138,7 @@ fun FixedCmRulers(
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(top = 56.dp)
+                .padding(top = topBarOffset)
                 .width(28.dp)
                 .height(28.dp)
                 .background(PolaUtiColors.SurfaceBar),

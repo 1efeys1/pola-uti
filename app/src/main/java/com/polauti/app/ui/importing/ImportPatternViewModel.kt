@@ -1,9 +1,11 @@
 package com.polauti.app.ui.importing
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.polauti.app.PolaUtiApp
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class NormalizedCropRect(
     val left: Float = 0.12f,
@@ -44,18 +47,36 @@ class ImportPatternViewModel(application: Application) : AndroidViewModel(applic
     private val _uiState = MutableStateFlow(ImportUiState())
     val uiState: StateFlow<ImportUiState> = _uiState.asStateFlow()
 
-    fun loadImage(uri: Uri) {
+    fun loadImageFromUri(uri: Uri) {
         viewModelScope.launch {
             _uiState.update { it.copy(errorMessage = null) }
-            val loaded = withContext(Dispatchers.IO) {
-                BitmapCodec.loadBitmapFromUri(app, uri, maxSide = 1600)
-            }
-            if (loaded == null) {
-                _uiState.update {
-                    it.copy(errorMessage = "Foto tidak bisa dibuka. Silakan pilih foto lain.")
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    runCatching {
+                        app.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                    BitmapCodec.loadBitmapFromUri(app, uri, maxSide = 1600)
                 }
-                return@launch
             }
+            handleLoadResult(result, sourceLabel = uri.toString())
+        }
+    }
+
+    fun loadImageFromFile(file: File) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(errorMessage = null) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { BitmapCodec.decodeBitmapFromFile(file, maxSide = 1600) }
+            }
+            handleLoadResult(result, sourceLabel = file.absolutePath)
+        }
+    }
+
+    private fun handleLoadResult(result: Result<Bitmap>, sourceLabel: String) {
+        result.onSuccess { loaded ->
             _uiState.update {
                 it.copy(
                     previewBitmap = loaded,
@@ -63,6 +84,12 @@ class ImportPatternViewModel(application: Application) : AndroidViewModel(applic
                     cropRect = NormalizedCropRect(),
                     errorMessage = null,
                 )
+            }
+        }.onFailure { err ->
+            Log.e("PolaUtiImport", "Failed to load image from $sourceLabel", err)
+            val reason = err.localizedMessage?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+            _uiState.update {
+                it.copy(errorMessage = "Foto tidak bisa dibuka ($reason). Silakan coba foto lain.")
             }
         }
     }

@@ -13,6 +13,7 @@ import com.polauti.app.ui.gallery.GalleryScreen
 import com.polauti.app.ui.gallery.GalleryViewModel
 import com.polauti.app.ui.importing.ImportPatternScreen
 import com.polauti.app.ui.importing.ImportPatternViewModel
+import com.polauti.app.ui.permissions.StartupPermissionRequester
 import com.polauti.app.ui.print.PrintA4Screen
 import com.polauti.app.ui.print.PrintA4ViewModel
 import com.polauti.app.ui.project.ProjectScreen
@@ -30,6 +31,7 @@ private object Routes {
 
 @Composable
 fun PolaUtiNavHost() {
+    StartupPermissionRequester()
     val navController = rememberNavController()
 
     NavHost(

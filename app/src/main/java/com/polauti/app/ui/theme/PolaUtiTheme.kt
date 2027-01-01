@@ -63,43 +63,36 @@ private val PolaUtiTypography = Typography(
         fontSize = 22.sp,
         lineHeight = 28.sp,
         fontWeight = FontWeight.Bold,
-        color = PolaUtiColors.InkPrimary,
     ),
     titleLarge = TextStyle(
         fontSize = 20.sp,
         lineHeight = 26.sp,
         fontWeight = FontWeight.Bold,
-        color = PolaUtiColors.InkPrimary,
     ),
     titleMedium = TextStyle(
         fontSize = 17.sp,
         lineHeight = 22.sp,
         fontWeight = FontWeight.Bold,
-        color = PolaUtiColors.InkPrimary,
     ),
     bodyLarge = TextStyle(
         fontSize = 16.sp,
         lineHeight = 22.sp,
         fontWeight = FontWeight.Normal,
-        color = PolaUtiColors.InkPrimary,
     ),
     bodyMedium = TextStyle(
         fontSize = 14.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.Normal,
-        color = PolaUtiColors.InkSecondary,
     ),
     labelLarge = TextStyle(
         fontSize = 15.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.Bold,
-        color = PolaUtiColors.InkPrimary,
     ),
     labelMedium = TextStyle(
         fontSize = 13.sp,
         lineHeight = 16.sp,
         fontWeight = FontWeight.SemiBold,
-        color = PolaUtiColors.InkSecondary,
     ),
 )
 
