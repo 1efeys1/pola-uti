@@ -22,11 +22,14 @@ object A4PrintController {
         activity: Activity,
         jobName: String,
         pdfBytes: ByteArray,
+        colorPrint: Boolean = false,
     ) {
         val printManager = activity.getSystemService(Context.PRINT_SERVICE) as PrintManager
         val attrs = PrintAttributes.Builder()
             .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
-            .setColorMode(PrintAttributes.COLOR_MODE_MONOCHROME)
+            .setColorMode(
+                if (colorPrint) PrintAttributes.COLOR_MODE_COLOR else PrintAttributes.COLOR_MODE_MONOCHROME,
+            )
             .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
             .build()
 

@@ -13,6 +13,7 @@ import com.polauti.app.print.A4PdfGenerator
 import com.polauti.app.print.A4PrintController
 import com.polauti.app.print.A4ShelfPacker
 import com.polauti.app.print.A4Spec
+import com.polauti.app.print.PrintContentMode
 import com.polauti.app.print.PrintSheetItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,10 +29,15 @@ data class PrintA4UiState(
     val availableProjects: List<ProjectEntity> = emptyList(),
     val sheetItems: List<PrintSheetItem> = emptyList(),
     val selectedUid: Long? = null,
+    val contentMode: PrintContentMode = PrintContentMode.LINE,
     val lineBitmaps: Map<Long, Bitmap> = emptyMap(),
+    val originalBitmaps: Map<Long, Bitmap> = emptyMap(),
     val statusMessage: String? = null,
     val isExporting: Boolean = false,
 ) {
+    val activeBitmaps: Map<Long, Bitmap>
+        get() = if (contentMode == PrintContentMode.ORIGINAL) originalBitmaps else lineBitmaps
+
     val selectedItem: PrintSheetItem?
         get() = sheetItems.firstOrNull { it.uid == selectedUid }
 }
@@ -57,13 +63,18 @@ class PrintA4ViewModel(
     private fun loadInitialData() {
         viewModelScope.launch {
             val allProjects = withContext(Dispatchers.IO) { dao.observeAll().first() }
-            val bitmaps = withContext(Dispatchers.IO) {
-                buildMap<Long, Bitmap> {
-                    for (p in allProjects) {
-                        val bmp = fileStore.loadLinePreview(p.id) ?: fileStore.loadOriginalCrop(p.id)
-                        if (bmp != null) put(p.id, bmp)
+            val (lineMap, originalMap) = withContext(Dispatchers.IO) {
+                val lines = HashMap<Long, Bitmap>(allProjects.size)
+                val originals = HashMap<Long, Bitmap>(allProjects.size)
+                for (p in allProjects) {
+                    val lineBmp = fileStore.loadLinePreview(p.id)
+                    val origBmp = fileStore.loadOriginalCrop(p.id)
+                    if (lineBmp != null || origBmp != null) {
+                        lines[p.id] = lineBmp ?: origBmp!!
+                        originals[p.id] = origBmp ?: lineBmp!!
                     }
                 }
+                lines to originals
             }
             val initialProject = allProjects.firstOrNull { it.id == initialProjectId } ?: allProjects.firstOrNull()
             val initialItems = if (initialProject != null) {
@@ -90,10 +101,15 @@ class PrintA4ViewModel(
                     availableProjects = allProjects,
                     sheetItems = initialItems,
                     selectedUid = initialItems.firstOrNull()?.uid,
-                    lineBitmaps = bitmaps,
+                    lineBitmaps = lineMap,
+                    originalBitmaps = originalMap,
                 )
             }
         }
+    }
+
+    fun setContentMode(mode: PrintContentMode) {
+        _uiState.update { it.copy(contentMode = mode) }
     }
 
     fun selectItem(uid: Long) {
@@ -188,32 +204,37 @@ class PrintA4ViewModel(
     }
 
     fun printDirect(activity: Activity) {
-        val items = _uiState.value.sheetItems
+        val state = _uiState.value
+        val items = state.sheetItems
         if (items.isEmpty()) return
+        val mode = state.contentMode
+        val isColor = mode == PrintContentMode.ORIGINAL
+        val jobName = if (isColor) "PolaUti_A4_Warna" else "PolaUti_A4_Garis"
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
             val pdfBytes = withContext(Dispatchers.Default) {
-                A4PdfGenerator.generate(items) { id -> fileStore.loadLinePreview(id) ?: fileStore.loadOriginalCrop(id) }
+                A4PdfGenerator.generate(items) { id -> loadBitmapForMode(id, mode) }
             }
             _uiState.update { it.copy(isExporting = false) }
-            A4PrintController.printDirect(activity, "PolaUti_A4", pdfBytes)
+            A4PrintController.printDirect(activity, jobName, pdfBytes, colorPrint = isColor)
         }
     }
 
     fun savePdf() {
-        val items = _uiState.value.sheetItems
+        val state = _uiState.value
+        val items = state.sheetItems
         if (items.isEmpty()) return
+        val mode = state.contentMode
+        val suffix = if (mode == PrintContentMode.ORIGINAL) "Warna" else "Garis"
         viewModelScope.launch {
             _uiState.update { it.copy(isExporting = true) }
             val result = withContext(Dispatchers.IO) {
-                val pdfBytes = A4PdfGenerator.generate(items) { id ->
-                    fileStore.loadLinePreview(id) ?: fileStore.loadOriginalCrop(id)
-                }
-                val fileName = "PolaUti_A4_${System.currentTimeMillis() / 1000}.pdf"
+                val pdfBytes = A4PdfGenerator.generate(items) { id -> loadBitmapForMode(id, mode) }
+                val fileName = "PolaUti_A4_${suffix}_${System.currentTimeMillis() / 1000}.pdf"
                 A4PrintController.savePdfToDownloads(app, fileName, pdfBytes)
             }
-            _uiState.update { state ->
-                state.copy(
+            _uiState.update { st ->
+                st.copy(
                     isExporting = false,
                     statusMessage = result.fold(
                         onSuccess = { path -> "PDF berhasil disimpan di $path" },
@@ -221,6 +242,14 @@ class PrintA4ViewModel(
                     ),
                 )
             }
+        }
+    }
+
+    private fun loadBitmapForMode(projectId: Long, mode: PrintContentMode): Bitmap? {
+        return if (mode == PrintContentMode.ORIGINAL) {
+            fileStore.loadOriginalCrop(projectId) ?: fileStore.loadLinePreview(projectId)
+        } else {
+            fileStore.loadLinePreview(projectId) ?: fileStore.loadOriginalCrop(projectId)
         }
     }
 

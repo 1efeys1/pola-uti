@@ -1,5 +1,7 @@
 package com.polauti.app.print
 
+enum class PrintContentMode { LINE, ORIGINAL }
+
 object A4Spec {
     const val WIDTH_CM = 21.0f
     const val HEIGHT_CM = 29.7f

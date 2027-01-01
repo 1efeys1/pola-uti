@@ -43,7 +43,9 @@ import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Remove
@@ -79,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.polauti.app.data.ProjectEntity
 import com.polauti.app.print.A4Spec
+import com.polauti.app.print.PrintContentMode
 import com.polauti.app.print.PrintSheetItem
 import com.polauti.app.ui.components.formatCm
 import com.polauti.app.ui.theme.PolaUtiColors
@@ -191,7 +194,7 @@ fun PrintA4Screen(
                             A4InteractiveSheet(
                                 items = state.sheetItems,
                                 selectedUid = state.selectedUid,
-                                bitmaps = state.lineBitmaps,
+                                bitmaps = state.activeBitmaps,
                                 onSelect = viewModel::selectItem,
                                 onMove = viewModel::moveItem,
                             )
@@ -201,10 +204,12 @@ fun PrintA4Screen(
                     val controlPane: @Composable (Modifier) -> Unit = { panelMod ->
                         PrintControlsPanel(
                             availableProjects = state.availableProjects,
-                            bitmaps = state.lineBitmaps,
+                            bitmaps = state.activeBitmaps,
+                            contentMode = state.contentMode,
                             selectedItem = state.selectedItem,
                             totalCount = state.sheetItems.size,
                             isExporting = state.isExporting,
+                            onSelectContentMode = viewModel::setContentMode,
                             onAddMotif = viewModel::addMotif,
                             onRemoveSelected = viewModel::removeSelected,
                             onDecreaseCm = { viewModel.stepSelectedWidthCm(-0.5f) },
@@ -430,9 +435,11 @@ private fun A4InteractiveSheet(
 private fun PrintControlsPanel(
     availableProjects: List<ProjectEntity>,
     bitmaps: Map<Long, Bitmap>,
+    contentMode: PrintContentMode,
     selectedItem: PrintSheetItem?,
     totalCount: Int,
     isExporting: Boolean,
+    onSelectContentMode: (PrintContentMode) -> Unit,
     onAddMotif: (ProjectEntity) -> Unit,
     onRemoveSelected: () -> Unit,
     onDecreaseCm: () -> Unit,
@@ -461,6 +468,34 @@ private fun PrintControlsPanel(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Jenis Cetakan",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PolaUtiColors.InkPrimary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PrintModeChoiceButton(
+                            label = "Garis Pola",
+                            selected = contentMode == PrintContentMode.LINE,
+                            onClick = { onSelectContentMode(PrintContentMode.LINE) },
+                            icon = { Icon(Icons.Rounded.Draw, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        PrintModeChoiceButton(
+                            label = "Foto Asli",
+                            selected = contentMode == PrintContentMode.ORIGINAL,
+                            onClick = { onSelectContentMode(PrintContentMode.ORIGINAL) },
+                            icon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Tambah Motif Lain ke Kertas Ini",
@@ -715,6 +750,37 @@ private fun PrintControlsPanel(
                     Text("Simpan PDF", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PrintModeChoiceButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(48.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) PolaUtiColors.BotanicalGreen else PolaUtiColors.SurfaceMuted,
+        border = BorderStroke(
+            width = if (selected) 0.dp else 1.5.dp,
+            color = if (selected) PolaUtiColors.BotanicalGreen else PolaUtiColors.BorderStrong,
+        ),
+        contentColor = if (selected) Color.White else PolaUtiColors.InkPrimary,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            icon()
+            Spacer(Modifier.width(6.dp))
+            Text(text = label, fontSize = 14.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
