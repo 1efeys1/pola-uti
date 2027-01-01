@@ -238,7 +238,7 @@ fun ProjectScreen(
                             return@awaitEachGesture
                         }
 
-                        var manualTool = st.isRefineOpen &&
+                        var manualTool = !st.isLocked &&
                             (st.canvasTool == CanvasTool.DRAW || st.canvasTool == CanvasTool.ERASE) &&
                             st.viewMode != PatternViewMode.PHOTO
                         val isDrawInk = st.canvasTool == CanvasTool.DRAW
@@ -420,8 +420,9 @@ fun ProjectScreen(
                 }
 
                 val indicator = brushIndicatorPos
-                if (indicator != null && state.isRefineOpen && !state.isLocked &&
-                    (state.canvasTool == CanvasTool.DRAW || state.canvasTool == CanvasTool.ERASE)
+                if (indicator != null && !state.isLocked &&
+                    (state.canvasTool == CanvasTool.DRAW || state.canvasTool == CanvasTool.ERASE) &&
+                    state.viewMode != PatternViewMode.PHOTO
                 ) {
                     val isDraw = state.canvasTool == CanvasTool.DRAW
                     val diameterDp = if (isDraw) {
@@ -459,7 +460,7 @@ fun ProjectScreen(
                 onClick = viewModel::recenter,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = topBarTotalOffset + 36.dp, end = if (state.isRefineOpen) 320.dp else 14.dp)
+                    .padding(top = topBarTotalOffset + 36.dp, end = if (state.isRefineOpen) 298.dp else 86.dp)
                     .height(44.dp),
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(2.dp, PolaUtiColors.BorderStrong),
@@ -537,7 +538,7 @@ fun ProjectScreen(
                 }
             }
 
-            // LAYER 2: Floating right sidebar Rapikan
+            // LAYER 2: Floating right sidebar Rapikan or compact quick tool dock
             if (state.isRefineOpen) {
                 RefineSidebar(
                     canvasTool = state.canvasTool,
@@ -565,6 +566,23 @@ fun ProjectScreen(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = topBarTotalOffset, bottom = bottomBarTotalOffset),
+                )
+            } else {
+                RefineQuickDock(
+                    canvasTool = state.canvasTool,
+                    canUndo = state.canUndo,
+                    onSelectTool = viewModel::setCanvasTool,
+                    onUndo = viewModel::undoErase,
+                    onOpenPanel = {
+                        viewModel.toggleRefineSidebar(forceOpen = true, selectDrawIfIdle = false)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(
+                            top = topBarTotalOffset + 8.dp,
+                            bottom = bottomBarTotalOffset + 8.dp,
+                            end = 10.dp,
+                        ),
                 )
             }
 

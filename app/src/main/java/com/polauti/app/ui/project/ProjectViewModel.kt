@@ -222,30 +222,42 @@ class ProjectViewModel(
         _uiState.update { it.copy(viewMode = mode) }
     }
 
-    fun toggleRefineSidebar(forceOpen: Boolean? = null) {
+    fun toggleRefineSidebar(
+        forceOpen: Boolean? = null,
+        selectDrawIfIdle: Boolean = true,
+    ) {
+        val wasOpen = _uiState.value.isRefineOpen
+        val nextOpen = forceOpen ?: !wasOpen
         _uiState.update { state ->
-            val nextOpen = forceOpen ?: !state.isRefineOpen
             val nextActiveId = if (nextOpen && state.layers.none { it.id == state.activeLayerId }) {
                 state.layers.lastOrNull()?.id ?: DrawingLayer.BASE_LAYER_ID
             } else {
                 state.activeLayerId
             }
+            val nextTool = if (nextOpen && selectDrawIfIdle && state.canvasTool == CanvasTool.MOVE) {
+                CanvasTool.DRAW
+            } else {
+                state.canvasTool
+            }
             state.copy(
                 isRefineOpen = nextOpen,
                 activeLayerId = nextActiveId,
-                viewMode = if (nextOpen && state.viewMode == PatternViewMode.PHOTO) {
+                viewMode = if (nextOpen && state.viewMode == PatternViewMode.PHOTO && nextTool != CanvasTool.MOVE) {
                     PatternViewMode.LINE
                 } else {
                     state.viewMode
                 },
-                canvasTool = if (nextOpen) CanvasTool.DRAW else CanvasTool.MOVE,
+                canvasTool = nextTool,
                 showRotateBar = if (nextOpen) false else state.showRotateBar,
             )
+        }
+        if (!nextOpen && dirtyLayers) {
+            flushSave()
         }
     }
 
     fun finishRefine() {
-        toggleRefineSidebar(false)
+        toggleRefineSidebar(forceOpen = false)
         flushSave()
     }
 

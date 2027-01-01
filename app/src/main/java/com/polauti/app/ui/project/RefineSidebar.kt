@@ -26,7 +26,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoFixOff
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Layers
@@ -86,7 +86,7 @@ fun RefineSidebar(
 
     Surface(
         modifier = modifier
-            .width(308.dp)
+            .width(286.dp)
             .fillMaxHeight(),
         color = PolaUtiColors.SurfaceMuted.copy(alpha = 0.97f),
         shadowElevation = 12.dp,
@@ -96,7 +96,7 @@ fun RefineSidebar(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight()
-                .padding(14.dp),
+                .padding(12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(
@@ -122,9 +122,9 @@ fun RefineSidebar(
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, PolaUtiColors.BorderStrong),
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Tutup", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("Kecilkan", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -472,7 +472,7 @@ fun RefineSidebar(
             ) {
                 Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Selesai Rapikan", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text("Tutup Panel", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
